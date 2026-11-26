@@ -5,11 +5,6 @@
     "queryStoragePrefix": "~/plume/benchmarks/tpch/queries/",
     "tablePathPrefix": "http://<dataclient-url>:7777/tpch1",
     "tablePathSuffix": ".parquet",
-    "tableNumFiles": {
-        "lineitem": 1,
-        "orders": 1,
-        "partsupp": 1
-    },    
     "repetitions": 5,
     "debugPrints": false
 }

@@ -6,7 +6,7 @@ readonly download_parallelism=8
 
 url() {
     local sf=$1
-    echo "https://tpc-h-sf-${sf}-ireland.s3.eu-west-1.amazonaws.com"
+    echo "https://plume-exp-tpch.s3.eu-west-1.amazonaws.com/plume-tpch-sf${sf}"
 }
 
 download() {
@@ -55,10 +55,18 @@ download() {
 
 # scale factor 1
 download "${base_dir}/tpch1" "$(url "1")" \
-    customer=0 lineitem=1 nation=0 orders=1 part=0 partsupp=1 region=0 supplier=0
+    customer=0 lineitem=0 nation=0 orders=0 part=0 partsupp=0 region=0 supplier=0
 
 # scale factor 10
 download "${base_dir}/tpch10" "$(url "10")" \
-    customer=0 lineitem=2 nation=0 orders=2 part=0 partsupp=2 region=0 supplier=0
+    customer=0 lineitem=0 nation=0 orders=0 part=0 partsupp=0 region=0 supplier=0
+
+# scale factor 30
+# download "${base_dir}/tpch30" "$(url "30")" \
+#     customer=0 lineitem=0 nation=0 orders=0 part=0 partsupp=0 region=0 supplier=0
+
+# scale factor 100
+# download "${base_dir}/tpch100" "$(url "100")" \
+#     customer=0 lineitem=0 nation=0 orders=0 part=0 partsupp=0 region=0 supplier=0
 
 echo "All downloads completed successfully!"

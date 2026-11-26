@@ -20,9 +20,11 @@ LOAD quack;
 CALL quack_serve(
     'quack:{args.hostname}',
     token = '{args.secret}',
-    allow_other_hostname => true
+    allow_other_hostname => true,
+    disable_ssl => true
 );
 """)
+print("DuckDB server is running...")
 
 try:
     while True:
