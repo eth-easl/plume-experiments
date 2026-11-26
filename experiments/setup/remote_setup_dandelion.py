@@ -68,7 +68,7 @@ remotes.exec_cmds(
 
 remotes.exec_cmds(
     ["echo off | sudo tee /sys/devices/system/cpu/smt/control"],
-    condition="[ \$(cat /sys/devices/system/cpu/smt/active) -eq \"1\" ]",
+    condition="\$(cat /sys/devices/system/cpu/smt/active) -eq \"1\"",
     msg="Disabling hyper-threading...")
 
 remotes.exec_cmds(

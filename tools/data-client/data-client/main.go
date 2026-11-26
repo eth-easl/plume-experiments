@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,10 +12,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"system-runner/util"
 	"time"
 )
@@ -25,10 +30,11 @@ var (
 )
 
 type clientConfig struct {
-	Host      string `json:"host"`
-	Port      string `json:"port"`
-	Verbosity string `json:"verbosity"`
-	TracePath string `json:"tracePath"`
+	Host        string `json:"host"`
+	Port        string `json:"port"`
+	Verbosity   string `json:"verbosity"`
+	TracePath   string `json:"tracePath"`
+	MetricsPath string `json:"metricsPath"`
 }
 
 func getLocalIP() string {
@@ -111,6 +117,87 @@ func (t *tracer) Close() {
 	}
 }
 
+type fileMetrics struct {
+	getRequests  int64
+	headRequests int64
+	bytesSent    int64
+}
+
+type metrics struct {
+	mu    sync.Mutex
+	files map[string]*fileMetrics
+}
+
+func newMetrics() *metrics {
+	return &metrics{files: make(map[string]*fileMetrics)}
+}
+
+func (m *metrics) entry(res string) *fileMetrics {
+	fm, ok := m.files[res]
+	if !ok {
+		fm = &fileMetrics{}
+		m.files[res] = fm
+	}
+	return fm
+}
+
+func (m *metrics) addGet(res string, bytes int64) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fm := m.entry(res)
+	fm.getRequests++
+	fm.bytesSent += bytes
+}
+
+func (m *metrics) addHead(res string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entry(res).headRequests++
+}
+
+func (m *metrics) writeCSV(w io.Writer) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	resources := make([]string, 0, len(m.files))
+	for res := range m.files {
+		resources = append(resources, res)
+	}
+	sort.Strings(resources)
+
+	if _, err := io.WriteString(w, "resource,get_requests,head_requests,bytes_sent\n"); err != nil {
+		return err
+	}
+	for _, res := range resources {
+		fm := m.files[res]
+		if _, err := fmt.Fprintf(w, "%s,%d,%d,%d\n", res, fm.getRequests, fm.headRequests, fm.bytesSent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *metrics) writeFile(outPath string) error {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0777); err != nil {
+		return err
+	}
+	f, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	if err = m.writeCSV(f); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func storeData(filePath string, data []byte) error {
 	osPath := path.Join(*storagePath, filePath)
 	err := os.MkdirAll(path.Dir(osPath), os.ModePerm)
@@ -143,9 +230,6 @@ func storeData(filePath string, data []byte) error {
 	return nil
 }
 
-// fetchData reads a file from the storage path. When rng is nil the whole file
-// is returned; otherwise the resolved (already clamped to the file size) byte
-// range is returned.
 func fetchData(filePath string, rng *httpRange) ([]byte, error) {
 	osPath := path.Join(*storagePath, filePath)
 
@@ -171,8 +255,6 @@ func fetchData(filePath string, rng *httpRange) ([]byte, error) {
 	}
 
 	buffer := make([]byte, rng.length)
-	// The range is clamped to the file size before we get here, so a short read
-	// only happens if the file shrank concurrently; tolerate EOF in that case.
 	n, err := io.ReadFull(f, buffer)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return nil, err
@@ -182,29 +264,11 @@ func fetchData(filePath string, rng *httpRange) ([]byte, error) {
 	return buffer[:n], nil
 }
 
-// httpRange is a byte range resolved against the actual file size: it always
-// describes bytes [start, start+length) that exist within the file.
 type httpRange struct {
 	start  int64
 	length int64
 }
 
-// errUnsatisfiable is returned by parseRange for a syntactically valid Range
-// that cannot be satisfied for the given file (HTTP 416).
-var errUnsatisfiable = errors.New("requested range not satisfiable")
-
-// parseRange parses an HTTP Range header (RFC 7233) against a file of size
-// total, following S3's semantics:
-//   - No Range header, or a syntactically invalid one, returns (nil, nil): the
-//     whole file should be served (S3 ignores ranges it cannot parse).
-//   - A valid but unsatisfiable range (e.g. start beyond EOF, or a suffix of a
-//     zero-length file) returns errUnsatisfiable.
-//   - Otherwise the range is clamped to the file size and returned. A suffix
-//     range larger than the file ("bytes=-N" with N >= total) yields the whole
-//     file.
-//
-// Only a single byte range is supported; multi-range requests are ignored and
-// the whole file is served, as S3 does.
 func parseRange(header string, total int64) (*httpRange, error) {
 	const prefix = "bytes="
 	if !strings.HasPrefix(header, prefix) {
@@ -230,7 +294,7 @@ func parseRange(header string, total int64) (*httpRange, error) {
 			return nil, nil
 		}
 		if n == 0 || total == 0 {
-			return nil, errUnsatisfiable
+			return nil, errors.New("requested range not satisfiable")
 		}
 		if n >= total {
 			return &httpRange{start: 0, length: total}, nil
@@ -243,7 +307,7 @@ func parseRange(header string, total int64) (*httpRange, error) {
 		return nil, nil
 	}
 	if start >= total {
-		return nil, errUnsatisfiable
+		return nil, errors.New("requested range not satisfiable")
 	}
 
 	end := total - 1
@@ -259,7 +323,7 @@ func parseRange(header string, total int64) (*httpRange, error) {
 	return &httpRange{start: start, length: end - start + 1}, nil
 }
 
-func getRequestHandler(t *tracer) func(http.ResponseWriter, *http.Request) {
+func getRequestHandler(t *tracer, m *metrics) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		logrus.Tracef("Handling request from %s for %s (%s) (%v)", r.RemoteAddr, r.URL, r.Method, r.Header)
 		timeStart := time.Now()
@@ -279,6 +343,7 @@ func getRequestHandler(t *tracer) func(http.ResponseWriter, *http.Request) {
 			w.Header().Set("Accept-Ranges", "bytes")
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", fileInfo.Size()))
 			w.WriteHeader(http.StatusOK)
+			m.addHead(r.URL.Path)
 
 		case "GET":
 			filePath := strings.TrimPrefix(r.URL.Path, "/")
@@ -303,7 +368,6 @@ func getRequestHandler(t *tracer) func(http.ResponseWriter, *http.Request) {
 
 			rng, err := parseRange(r.Header.Get("Range"), total)
 			if err != nil {
-				// The only error parseRange returns is an unsatisfiable range.
 				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
 				http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
 				return
@@ -321,7 +385,8 @@ func getRequestHandler(t *tracer) func(http.ResponseWriter, *http.Request) {
 				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", rng.start, rng.start+rng.length-1, total))
 				w.WriteHeader(http.StatusPartialContent)
 			}
-			_, err = w.Write(data)
+			n, err := w.Write(data)
+			m.addGet(r.URL.Path, int64(n))
 			if err != nil {
 				logrus.Errorf("Failed to write data to http response: %v", err)
 				return
@@ -369,15 +434,47 @@ func main() {
 		t = newTracer(cfg.TracePath)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", getRequestHandler(t))
+	var m *metrics
+	if len(cfg.MetricsPath) > 0 {
+		logrus.Infof("Using metrics with output (written on shutdown): %s", cfg.MetricsPath)
+		m = newMetrics()
+	}
 
-	err := http.ListenAndServe(serverAddress, mux)
-	if err != nil {
-		if errors.Is(err, http.ErrServerClosed) {
-			logrus.Infof("Server closed\n")
-		} else if err != nil {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", getRequestHandler(t, m))
+
+	server := &http.Server{Addr: serverAddress, Handler: mux}
+
+	// On SIGINT/SIGTERM, stop accepting requests, let in-flight ones finish,
+	// and then persist the metrics and close the trace file.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.ListenAndServe() }()
+
+	select {
+	case err := <-serverErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logrus.Fatalf("Failed to start server: %s\n", err)
 		}
+	case sig := <-stop:
+		logrus.Infof("Received %v, shutting down", sig)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := server.Shutdown(ctx); err != nil {
+			logrus.Errorf("Server shutdown failed: %v", err)
+		}
+		cancel()
 	}
+
+	if m != nil {
+		if err := m.writeFile(cfg.MetricsPath); err != nil {
+			logrus.Errorf("Failed to write metrics to '%s': %v", cfg.MetricsPath, err)
+		} else {
+			logrus.Infof("Wrote metrics to '%s'", cfg.MetricsPath)
+		}
+	}
+	if t != nil {
+		t.Close()
+	}
+	logrus.Infof("Server closed")
 }

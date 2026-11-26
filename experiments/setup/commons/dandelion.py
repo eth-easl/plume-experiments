@@ -7,7 +7,7 @@ def gen_cfg_single(preload_path, system_cores=6):
     return f"""{{
     "min_sys_cores": {system_cores},
     "bin_preload_path": "{preload_path}",
-    "virtual_max_ram_multiplier": 4
+    "max_ram_multiplier": "abs:134217728"
 }}
 """
 
@@ -15,7 +15,7 @@ def gen_cfg_master(preload_cfg_path, node_id, system_cores=6):
     return f"""{{
     "min_sys_cores": {system_cores},
     "bin_preload_path": "{preload_cfg_path}",
-    "virtual_max_ram_multiplier": 4,
+    "max_ram_multiplier": "abs:134217728",
     
     "node_id": {node_id},
     "multinode_config": "{PATH_CFG_MULTINODE}",
@@ -29,7 +29,7 @@ def gen_cfg_worker(preload_path, node_id, system_cores=6):
     return f"""{{
     "min_sys_cores": {system_cores},
     "bin_preload_path": "{preload_path}",
-    "virtual_max_ram_multiplier": 4,
+    "max_ram_multiplier": "abs:134217728",
 
     "node_id": {node_id},
     "multinode_config": "{PATH_CFG_MULTINODE}"
