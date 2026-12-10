@@ -4,11 +4,11 @@ Supported grammar (whitespace-insensitive, `//`, `#` and `/* */` comments are ig
 
     function NAME (PARAM, ...) => (OUT, ...);
     composition NAME (IN, ...) => (OUT, ...) {
-        FUNC (PARAM = DIST SET, PARAM = DIST {SET, SET}, ...) => (SET = OUT, ...) [by ...];
+        FUNC (PARAM = [optional] DIST SET, PARAM = DIST {SET, SET}, ...) => (SET = OUT, ...) [by ...];
         ...
     }
 
-The distribution keyword (`all`, `each`, `keyed`, ...) is optional. Everything between `by`
+The `optional` modifier and the distribution keyword (`all`, `each`, `keyed`, ...) are optional. Everything between `by`
 and the terminating `;` is kept verbatim as the statement's join clause.
 """
 
@@ -33,6 +33,7 @@ class Arg:
     param: str          # input set of the function
     dist: str | None    # distribution keyword (all, each, keyed, ...)
     sources: list[str]  # composition-level sets feeding this input set
+    optional: bool = False  # input set marked `optional`
 
 
 @dataclass
@@ -142,6 +143,11 @@ class _Parser:
         while self.peek() != ")":
             param = self.ident()
             self.expect("=")
+            optional = False
+            if self.peek() == "optional" and self.pos + 1 < len(self.tokens) \
+                    and self.tokens[self.pos + 1] not in (",", ")"):
+                self.next()
+                optional = True
             dist = None
             if self.peek() not in ("{", ",", ")") and self.pos + 1 < len(self.tokens) \
                     and self.tokens[self.pos + 1] not in (",", ")"):
@@ -156,7 +162,7 @@ class _Parser:
                 self.expect("}")
             else:
                 sources = [self.ident()]
-            args.append(Arg(param, dist, sources))
+            args.append(Arg(param, dist, sources, optional))
             if self.peek() == ",":
                 self.next()
         self.expect(")")

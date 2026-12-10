@@ -248,7 +248,7 @@ def build_query(name: str, runs: list[Run], comp: Composition | None, prog: Prog
             if k < len(fn.params):
                 pname, kind = fn.params[k], "in"
                 arg = bound.get(pname)
-                binding = f"{arg.dist + ' ' if arg.dist else ''}{', '.join(arg.sources)}" if arg else None
+                binding = f"{'optional ' if arg.optional else ''}{arg.dist + ' ' if arg.dist else ''}{', '.join(arg.sources)}" if arg else None
             elif k - len(fn.params) < len(fn.outputs):
                 pname, kind = fn.outputs[k - len(fn.params)], "out"
                 binding = st.outputs.get(pname) if st else None

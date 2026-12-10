@@ -23,6 +23,7 @@ class Config:
     span_start: list[Ref]
     span_end: list[Ref]
     remote: str | None  # timestamp marking an invocation as executed remotely when set
+    ignore: frozenset[str] = frozenset()  # invocation ids (function names) not to draw
 
     def referenced_names(self) -> set[str]:
         refs = [*self.span_start, *self.span_end]
@@ -106,10 +107,14 @@ def load(path: str) -> Config:
     remote = raw.get("remote")
     if remote is not None and not isinstance(remote, str):
         raise ConfigError("'remote' must be a timestamp name")
+    ignore = raw.get("ignore", [])
+    if not isinstance(ignore, list) or not all(isinstance(n, str) for n in ignore):
+        raise ConfigError("'ignore' must be a list of invocation ids (function names)")
 
     return Config(
         bars=bars,
         span_start=_refs(span["start"], "span.start") if "start" in span else [],
         span_end=_refs(span["end"], "span.end") if "end" in span else [],
         remote=remote,
+        ignore=frozenset(ignore),
     )

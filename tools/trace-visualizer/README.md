@@ -7,16 +7,9 @@ Renders trace files into a single self-contained, interactive HTML file.
 python3 tracevis.py render a.plmt b.plmt -o viewer.html
 python3 tracevis.py render a.plmt -c my_config.json --labels baseline
 python3 tracevis.py render a.plmt.gz b.plmt.xz -o viewer.html   # compressed traces
-
-# Convert a timestamps.txt file (blocks of `Query <name>:` followed by JSON) into the binary format
-python3 tracevis.py convert timestamps.txt -o trace.plmt
-python3 tracevis.py convert timestamps.txt -o trace.plmt.xz   # compressed with xz (or .gz for gzip)
 ```
 
-Trace files are compressed with gzip or xz when their name ends in `.gz` or `.xz`, both when writing and reading.
-
-`convert` accepts both the old invocation layout (`node id`, `items`, `input size`) and the new one
-(`nodeId`, `data`, see `example.json`). In the new layout, `ts`, `data` and `maxMem` (maximum memory of the invocation in bytes) are each optional.
+Trace files are decompressed with gzip or xz when their name ends in `.gz` or `.xz`.
 Runs without timestamps are shown empty in the viewer.
 
 The trace format is specified in [FORMAT.md](FORMAT.md).
@@ -59,6 +52,7 @@ The config (default: `config/default.json`) defines which bars are drawn from wh
 {
   "span":   {"start": ["IOQueueStart", "EngineStart", 0], "end": ["FutureReturn", "EngineEnd"]},
   "remote": "RemoteTake",
+  "ignore": ["HTTP"],
   "bars": [
     {"label": "IO Queue",    "start": "IOQueueStart", "end": "IOQueueEnd", "color": "#F9B8D3"},
     {"label": "Load Binary", "start": "LoadStart",    "end": ["TransferStart", "EngineStart"]}
@@ -70,6 +64,7 @@ The config (default: `config/default.json`) defines which bars are drawn from wh
 - **`bars`** (required, drawn in order): `label`, `start`, `end`, and optional `color` (`#RGB`/`#RRGGBB`; the outline is derived from it). Bars without a color get evenly spaced hues. A bar is skipped for an invocation if its start or end is unset; if start > end, start is clamped to end.
 - **`span`** (optional): the extent of an invocation's background bar. Without it (or when it is unset), it covers all of the invocation's bars.
 - **`remote`** (optional): timestamp that marks an invocation as executed remotely when set.
+- **`ignore`** (optional): list of invocation ids (function names, e.g. `"HTTP"`) whose invocations are not drawn. Their children are still shown.
 
 ## Layout
 
@@ -80,7 +75,6 @@ config/default.json    default visualization config
 config/dataflow.json   latency phases for the dataflow graph
 util/model.py          in-memory trace model
 util/trace_format.py   binary format encoder/decoder
-util/legacy.py         legacy timestamps.txt parser
 util/config.py         config loading/validation
 util/layout.py         bar computation and row (slot) packing
 util/html.py           HTML rendering

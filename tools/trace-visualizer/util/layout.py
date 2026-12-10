@@ -42,6 +42,8 @@ def layout_run(run: Run, ts_names: list[str], cfg: Config) -> dict:
     for inv in run.invocations:
         if inv.ts is None:
             continue  # no timing information, nothing to draw
+        if inv.id in cfg.ignore:
+            continue
         phases = []
         for bar in cfg.bars:
             s = _resolve(bar.start, inv.ts, index)

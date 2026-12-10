@@ -4,14 +4,13 @@ Trace visualizer: renders binary trace files into an interactive HTML viewer.
 
 Usage:
     tracevis.py render TRACE [TRACE ...] [-c CONFIG] [-o OUTPUT] [--labels NAME ...]
-    tracevis.py convert LEGACY_TXT -o TRACE
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from util import config, html, legacy, trace_format
+from util import config, html, trace_format
 
 DEFAULT_CONFIG = Path(__file__).parent / "config" / "default.json"
 
@@ -65,13 +64,6 @@ def cmd_render(args) -> None:
     print(f"Written: {args.output}")
 
 
-def cmd_convert(args) -> None:
-    trace = legacy.read(args.input)
-    trace_format.write(trace, args.output)
-    n_invs = sum(len(r.invocations) for runs in trace.queries.values() for r in runs)
-    print(f"Written: {args.output} ({len(trace.queries)} queries, {n_invs} invocations)")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -86,12 +78,6 @@ def main() -> None:
                    help="Display names for the traces (default: file names)")
     p.add_argument("--title", default="Trace Viewer", help="HTML page title")
     p.set_defaults(func=cmd_render)
-
-    p = sub.add_parser("convert", help="Convert a legacy timestamps.txt file to the binary format")
-    p.add_argument("input", metavar="LEGACY_TXT")
-    p.add_argument("-o", "--output", required=True, metavar="TRACE",
-                   help="Output trace file; compressed if it ends in .gz or .xz (e.g. trace.plmt.gz)")
-    p.set_defaults(func=cmd_convert)
 
     args = parser.parse_args()
     args.func(args)

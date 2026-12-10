@@ -17,7 +17,7 @@ from pathlib import Path
 
 from util import config, dataflow, ddsl, trace_format
 
-DEFAULT_CONFIG = Path(__file__).parent / "config" / "dataflow.json"
+DEFAULT_CONFIG = Path(__file__).parent / "config" / "default.json"
 
 
 def main() -> None:
