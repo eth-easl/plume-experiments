@@ -109,7 +109,7 @@ if __name__ == "__main__":
     run_setup_step("Plume", setup_plume_cmd, config.get('gitConfig', {}), cwd=SETUP_DIR)
 
     setup_dataclient_cmd = [sys.executable, f"{SETUP_DIR}/remote_setup_dataclient.py"]
-    if config['cloneWithHTTP']: setup_plume_cmd.append("--clone-with-http")
+    if config['cloneWithHTTP']: setup_dataclient_cmd.append("--clone-with-http")
     if "sshKey" in config and len(config["sshKey"]) > 0:
         setup_dataclient_cmd += ["-t", config["sshKey"]]
     if "plumeExperimentsBranch" in config and len(config["plumeExperimentsBranch"]) > 0:
