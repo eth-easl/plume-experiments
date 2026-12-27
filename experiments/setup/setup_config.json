@@ -4,6 +4,7 @@
 
     "dandelionBranch": "",
     "plumeBranch": "",
+    "dsdkBranch": "",
 
     "plumeBuildFunctions": false,
     "plumeBuildClient": false,

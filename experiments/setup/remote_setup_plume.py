@@ -8,6 +8,9 @@ RPATH_PLUME_FUNCTIONS  = "~/plume_functions"
 RPATH_CFG_PLUME_SINGLE = "~/cfg_plume_single.json"
 RPATH_CFG_PLUME_MULTI  = "~/cfg_plume_multi.json"
 RPATH_START_SCRIPT     = "~/start_dandelion_plume.sh"
+RPATH_DSDK             = "~/dandelionSDK"
+RPATH_DSDK_BUILD       = f"{RPATH_DSDK}/build_kvm"
+RPATH_DSDK_INSTALL     = f"{RPATH_DSDK_BUILD}/dandelion_sdk"
 DANDELION_SYSTEM_CORES = 6
 
 
@@ -19,6 +22,7 @@ parser.add_argument("-b", "--branch", type=str)
 parser.add_argument("--aws", action="store_true")
 parser.add_argument("--install-functions", action="store_true")
 parser.add_argument("--build-functions", action="store_true")
+parser.add_argument("--dsdk-branch", type=str, help="build the Dandelion SDK from source on this branch and use it to build the functions (requires --build-functions)")
 parser.add_argument("--install-client", action="store_true")
 parser.add_argument("--build-client", action="store_true")
 parser.add_argument("--clone-with-http", action="store_true")
@@ -103,11 +107,53 @@ if args.build_functions or args.build_client:
         [f"{RPATH_PLUME}/scripts/setup_cloudlab.sh"], 
         msg="Installing building tools...")
 
+build_dsdk = args.build_functions and args.dsdk_branch
+if args.dsdk_branch and not args.build_functions:
+    print("Ignoring '--dsdk-branch' since the functions are not built ('--build-functions' not set).")
+
+# build the dandelion sdk from source (same configuration as the sdk's release CI: kvm, Release, newlib)
+# skipped together with the function build if the functions directory already exists, and
+# skipped if the sdk was already built completely from the checked out commit (marker file)
+functions_missing = f"[ ! -d {RPATH_PLUME_FUNCTIONS} ]"
+if build_dsdk:
+    dsdk_url = "https://github.com/eth-easl/dandelionSDK.git" if args.clone_with_http else "git@github.com:eth-easl/dandelionSDK.git"
+    dsdk_marker = f"{RPATH_DSDK_BUILD}/.complete"
+    remotes.exec_cmds(
+        [f"git clone {dsdk_url} {RPATH_DSDK}"],
+        condition=f"{functions_missing} && [ ! -d {RPATH_DSDK} ]",
+        msg="Cloning dandelion sdk...")
+    remotes.exec_cmds(
+        [f"cd {RPATH_DSDK}",
+         "git fetch origin",
+         f"git checkout {args.dsdk_branch}",
+         f"git pull --ff-only origin {args.dsdk_branch}"],
+        condition=functions_missing,
+        msg=f"Checking out dandelion sdk branch {args.dsdk_branch}...")
+    remotes.exec_cmds(
+        [f"cd {RPATH_DSDK}",
+         "./scripts/install_buildtools.sh"],
+        condition=f"{functions_missing} && ! (autoconf --version 2>/dev/null | head -n1 | grep -q 2.69)",
+        msg="Installing dandelion sdk build tools (autoconf 2.69)...")
+    remotes.exec_cmds(
+        [f"cd {RPATH_DSDK}",
+         f"rm -rf {RPATH_DSDK_BUILD}",
+         f"cmake -B {RPATH_DSDK_BUILD} -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ "
+         "-DDANDELION_PLATFORM=kvm -DNEWLIB=ON -DCMAKE_BUILD_TYPE=Release",
+         f"cmake --build {RPATH_DSDK_BUILD} -j\\$(nproc)",
+         f"cmake --install {RPATH_DSDK_BUILD}",
+         f"{RPATH_DSDK_INSTALL}/create-compiler.sh -c clang",
+         f"git rev-parse HEAD > {dsdk_marker}"],
+        condition=f"{functions_missing} && ! (git -C {RPATH_DSDK} rev-parse HEAD | cmp -s - {dsdk_marker})",
+        msg="Building dandelion sdk from source...")
+
 if args.build_functions:
+    build_dandelion_cmd = "./scripts/build_dandelion.sh" # TODO: add -t skylake-avx512
+    if build_dsdk:
+        build_dandelion_cmd += f" -c {RPATH_DSDK_INSTALL}"
     remotes.exec_cmds(
         [f"mkdir {RPATH_PLUME_FUNCTIONS}",
          f"cd {RPATH_PLUME}",
-         f"./scripts/build_dandelion.sh", # TODO: add -t skylake-avx512
+         build_dandelion_cmd,
          f"cp {RPATH_PLUME}/build_dandelion/functions/plume_* {RPATH_PLUME_FUNCTIONS}/"], 
         condition=f"[ ! -d {RPATH_PLUME_FUNCTIONS} ]", 
         msg="Building and installing plume functions...")

@@ -19,6 +19,7 @@ Both full setup scripts read their configuration from `setup_config.json`, locat
 | `sshKey` | string | no | Path to the private key used to reach the nodes themselves (passed to `ssh -i`/`scp -i`). Omit or leave empty to rely on the default SSH configuration. |
 | `dandelionBranch` | string | no | Branch to check out in the Dandelion repository after cloning. Omit or leave empty to stay on the default branch. |
 | `plumeBranch` | string | no | Branch to check out in the Plume repository after cloning. Omit or leave empty to stay on the default branch. |
+| `dsdkBranch` | string | no | Build the Dandelion SDK from source on this branch of `eth-easl/dandelionSDK` (cloned to `~/dandelionSDK`, built for `kvm`/Release with newlib into `~/dandelionSDK/build_kvm/dandelion_sdk`) and use it to build the functions. Only applies if `plumeBuildFunctions` is `true`, and like the function build it is skipped if `~/plume_functions` already exists. Omit or leave empty to use the prebuilt `experimental` SDK release. |
 | `plumeInstallFunctions` | bool | yes | Download the prebuilt Dandelion function binaries from the `latest-main` release into `~/plume_functions`. |
 | `plumeInstallClient` | bool | yes | Download the prebuilt `plume`, `plume_bench` and `plume_export` binaries into `~/plume_bin`. |
 | `plumeBuildFunctions` | bool | yes | Build the Dandelion function binaries from source into `~/plume_functions`. Skipped if the directory already exists. |

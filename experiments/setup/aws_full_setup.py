@@ -107,6 +107,8 @@ if __name__ == "__main__":
     setup_plume_cmd += targets
     if "plumeBranch" in config and len(config["plumeBranch"]) > 0:
         setup_plume_cmd += ["-b", config['plumeBranch']]
+    if config.get("dsdkBranch"):
+        setup_plume_cmd += ["--dsdk-branch", config["dsdkBranch"]]
     run_setup_step("Plume", setup_plume_cmd, config.get('gitConfig', {}), cwd=SETUP_DIR)
 
     print_info("Remote setups completed!\n")
