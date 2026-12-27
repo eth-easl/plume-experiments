@@ -5,6 +5,10 @@ import subprocess
 
 from commons.colors import print_error, print_debug
 
+# keepalives: if the connection dies (e.g. network drop, laptop sleep), ssh fails after ~5min
+# instead of hanging forever while the remote side has already killed the session
+SSH_OPTS = "-oStrictHostKeyChecking=no -oServerAliveInterval=30 -oServerAliveCountMax=10"
+
 class RemoteTargets:
     def __init__(self, targets, parallel_exec=True, ssh_key_path=""):
         self.targets = [f'"{t}"' for t in targets]
@@ -18,12 +22,11 @@ class RemoteTargets:
         return len(self.exec_fails) == 0
 
     def check_and_print_results(self):
-        next_fail_idx = -1 if len(self.exec_fails) == 0 else self.exec_fails[0][0]
+        fails = {fail[0]: fail for fail in self.exec_fails}
         for t_idx, target in enumerate(self.targets):
-            if t_idx == next_fail_idx:
+            if t_idx in fails:
                 print(f"Got error for target {target}:")
-                print_error(str(self.exec_fails[next_fail_idx][2]).replace('\\n', '\n').replace('\\r', '\r')[2:-2])
-                next_fail_idx = next_fail_idx+1 if len(self.exec_fails) > next_fail_idx else -1
+                print_error(str(fails[t_idx][2]).replace('\\n', '\n').replace('\\r', '\r')[2:-2])
         return self.check_results()
 
     async def _run_async_cmd(self, cmd, mask=None):
@@ -39,9 +42,9 @@ class RemoteTargets:
             if mask[t_idx]:
                 print_debug(f'{target} -> "{cmd}"')
                 if len(self.ssh_key_path) > 0:
-                    tasks.append(_run(t_idx, f'{self.ssh_bin} -oStrictHostKeyChecking=no -p 22 -i "{self.ssh_key_path}" {target} "{cmd}"'))
+                    tasks.append(_run(t_idx, f'{self.ssh_bin} {SSH_OPTS} -p 22 -i "{self.ssh_key_path}" {target} "{cmd}"'))
                 else:
-                    tasks.append(_run(t_idx, f'{self.ssh_bin} -oStrictHostKeyChecking=no -p 22 {target} "{cmd}"'))
+                    tasks.append(_run(t_idx, f'{self.ssh_bin} {SSH_OPTS} -p 22 {target} "{cmd}"'))
         await asyncio.gather(*tasks)
 
     # executes a given command on each target
@@ -61,9 +64,9 @@ class RemoteTargets:
                 if mask[t_idx]:
                     print_debug(f'{target} -> "{cmd}"')
                     if len(self.ssh_key_path) > 0:
-                        res = subprocess.run(f'{self.ssh_bin} -oStrictHostKeyChecking=no -p 22 -i "{self.ssh_key_path}" {target} "{cmd}"', capture_output=True, shell=True)
+                        res = subprocess.run(f'{self.ssh_bin} {SSH_OPTS} -p 22 -i "{self.ssh_key_path}" {target} "{cmd}"', capture_output=True, shell=True)
                     else:
-                        res = subprocess.run(f'{self.ssh_bin} -oStrictHostKeyChecking=no -p 22 {target} "{cmd}"', capture_output=True, shell=True)
+                        res = subprocess.run(f'{self.ssh_bin} {SSH_OPTS} -p 22 {target} "{cmd}"', capture_output=True, shell=True)
                     if res.returncode != 0:
                         self.exec_fails.append((t_idx, str(res.stdout), str(res.stderr)))
 
@@ -121,11 +124,11 @@ class RemoteTargets:
                     continue
                 if len(self.ssh_key_path) > 0:
                     res = subprocess.run(
-                        f'{self.scp_bin} -r -i "{self.ssh_key_path}" {local_src} {target}:{remote_dest}',
+                        f'{self.scp_bin} {SSH_OPTS} -r -i "{self.ssh_key_path}" {local_src} {target}:{remote_dest}',
                         capture_output=True, shell=True)
                 else:
                     res = subprocess.run(
-                        f'{self.scp_bin} -r {local_src} {target}:{remote_dest}',
+                        f'{self.scp_bin} {SSH_OPTS} -r {local_src} {target}:{remote_dest}',
                         capture_output=True, shell=True)
                 if res.returncode != 0:
                     self.exec_fails.append((t_idx, str(res.stdout), str(res.stderr)))
@@ -153,9 +156,8 @@ class RemoteTargets:
     def check_connection(self):
         ok = self.exec_cmd("ls", msg="Checking connection...", exit_on_fail=False)
         if not ok:
-            next_fail_idx = -1 if len(self.exec_fails) == 0 else self.exec_fails[0][0]
+            failed = {fail[0] for fail in self.exec_fails}
             for t_idx, target in enumerate(self.targets):
-                if t_idx == next_fail_idx:
+                if t_idx in failed:
                     print_error(f"Did not reach {target}")
-                    next_fail_idx = next_fail_idx+1 if len(self.exec_fails) > next_fail_idx else -1
         return ok

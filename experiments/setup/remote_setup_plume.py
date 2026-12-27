@@ -103,8 +103,18 @@ if args.install_client:
 
 # build functions/client
 if args.build_functions or args.build_client:
+    # prepare/repair the node for setup_cloudlab.sh (independent of the plume branch's version of it):
+    # - it moves cmake's share/ into ~/.local/share without creating that folder first
+    # - an interrupted run leaves cmake binaries without their modules (later runs then skip
+    #   the cmake install since 'cmake' is found) and stale download/build folders
     remotes.exec_cmds(
-        [f"{RPATH_PLUME}/scripts/setup_cloudlab.sh"], 
+        ["mkdir -p ~/.local/bin ~/.local/share",
+         "if [ -x ~/.local/bin/cmake ] && ! ls -d ~/.local/share/cmake-* >/dev/null 2>&1; then "
+         "rm -f ~/.local/bin/cmake ~/.local/bin/cmake-gui ~/.local/bin/ctest ~/.local/bin/cpack ~/.local/bin/ccmake; fi",
+         "rm -rf ~/cmake_bin ~/cmake_bin.tar.gz ~/libprotobuf ~/libprotobuf.tar.gz ~/openssl ~/openssl.tar.gz"],
+        msg="Preparing node for building tools installation...")
+    remotes.exec_cmds(
+        [f"{RPATH_PLUME}/scripts/setup_cloudlab.sh"],
         msg="Installing building tools...")
 
 build_dsdk = args.build_functions and args.dsdk_branch
@@ -150,23 +160,33 @@ if args.build_functions:
     build_dandelion_cmd = "./scripts/build_dandelion.sh" # TODO: add -t skylake-avx512
     if build_dsdk:
         build_dandelion_cmd += f" -c {RPATH_DSDK_INSTALL}"
+    # the functions directory is only created once the build succeeded, since its existence
+    # marks the functions as done; build_dandelion.sh refuses to reuse a leftover build folder
     remotes.exec_cmds(
-        [f"mkdir {RPATH_PLUME_FUNCTIONS}",
-         f"cd {RPATH_PLUME}",
+        [f"cd {RPATH_PLUME}",
+         "rm -rf build_dandelion",
          build_dandelion_cmd,
-         f"cp {RPATH_PLUME}/build_dandelion/functions/plume_* {RPATH_PLUME_FUNCTIONS}/"], 
-        condition=f"[ ! -d {RPATH_PLUME_FUNCTIONS} ]", 
+         f"mkdir -p {RPATH_PLUME_FUNCTIONS}",
+         f"cp {RPATH_PLUME}/build_dandelion/functions/plume_* {RPATH_PLUME_FUNCTIONS}/"],
+        condition=functions_missing,
         msg="Building and installing plume functions...")
     
 if args.build_client:
+    # plume_bench links zlib (static archive from zlib1g-dev), which fresh cloudlab images lack
+    remotes.exec_cmds(
+        [APT_WAIT,
+         f"{APT} update",
+         f"{APT} install -y zlib1g-dev"],
+        condition="! dpkg -s zlib1g-dev >/dev/null 2>&1",
+        msg="Installing zlib development files...")
     remotes.exec_cmds(
         [f"cd {RPATH_PLUME}",
          "./scripts/setup_duckdb.sh",
          "cd build",
-         "mkdir plume",
+         "mkdir -p plume",
          "cd plume",
          "cmake ../.. -GNinja -DPLUME_BUILD_FUNCTIONS=OFF -DPLUME_BUILD_BENCHMARKS=ON",
-         "ninja"], 
+         "ninja"],
         msg="Building plume client...")
 
 
