@@ -8,6 +8,7 @@ from .model import DataEntry, Invocation, Run, Trace
 
 MAGIC = b"PLMT"
 VERSION = 2
+VERSION_PLANS = 3  # adds HAS_PLANS; files without plans are written as VERSION
 
 TAG_QUERY = 0x01
 TAG_RUN = 0x02
@@ -15,6 +16,7 @@ TAG_RUN = 0x02
 FLAG_HAS_TS = 0x01
 FLAG_HAS_DATA = 0x02
 FLAG_HAS_MEM = 0x04
+FLAG_HAS_PLANS = 0x08
 
 NO_PARENT = 0xFFFFFFFF
 
@@ -66,8 +68,9 @@ def loads(data: bytes) -> Trace:
     if r.take(4) != MAGIC:
         raise TraceFormatError("not a trace file (bad magic)")
     version = r.u8()
-    if version != VERSION:
+    if version not in (VERSION, VERSION_PLANS):
         raise TraceFormatError(f"unsupported format version {version}")
+    known_flags = FLAG_HAS_TS | FLAG_HAS_DATA | FLAG_HAS_MEM | (FLAG_HAS_PLANS if version >= VERSION_PLANS else 0)
 
     trace = Trace(ts_names=[r.string() for _ in range(r.u8())])
     ts_struct = struct.Struct(f"<{len(trace.ts_names)}Q")
@@ -81,7 +84,7 @@ def loads(data: bytes) -> Trace:
             if current_runs is None:
                 raise TraceFormatError(f"run block before any query block at offset {r.pos - 1}")
             flags = r.u8()
-            if flags & ~(FLAG_HAS_TS | FLAG_HAS_DATA | FLAG_HAS_MEM) or not flags & (FLAG_HAS_TS | FLAG_HAS_DATA):
+            if flags & ~known_flags or not flags & (FLAG_HAS_TS | FLAG_HAS_DATA):
                 raise TraceFormatError(f"invalid run flags 0x{flags:02X} at offset {r.pos - 1}")
             has_ts, has_data = bool(flags & FLAG_HAS_TS), bool(flags & FLAG_HAS_DATA)
             has_mem = bool(flags & FLAG_HAS_MEM)
@@ -101,6 +104,12 @@ def loads(data: bytes) -> Trace:
                 if id_ref >= len(ids):
                     raise TraceFormatError(f"record {idx} references unknown id {id_ref}")
                 run.invocations.append(Invocation(ids[id_ref], parent, group, node, ts, data, max_mem))
+            if flags & FLAG_HAS_PLANS:
+                for _ in range(r.u16()):
+                    record, length = r.unpack("<II")
+                    if record >= len(run.invocations):
+                        raise TraceFormatError(f"plan references record {record} beyond the run's {len(run.invocations)}")
+                    run.plans[record] = r.take(length).decode("utf-8")
             current_runs.append(run)
         else:
             raise TraceFormatError(f"unknown block tag 0x{tag:02X} at offset {r.pos - 1}")
@@ -153,7 +162,8 @@ def dumps(trace: Trace) -> bytes:
         raise TraceFormatError(f"too many timestamps ({n_ts}, max 255)")
     ts_struct = struct.Struct(f"<{n_ts}Q")
 
-    out = [MAGIC, struct.pack("<BB", VERSION, n_ts)]
+    any_plans = any(run.plans for runs in trace.queries.values() for run in runs)
+    out = [MAGIC, struct.pack("<BB", VERSION_PLANS if any_plans else VERSION, n_ts)]
     out += [_string(name) for name in trace.ts_names]
 
     for qname, runs in trace.queries.items():
@@ -174,7 +184,8 @@ def dumps(trace: Trace) -> bytes:
                 has_ts, has_data = n_ts > 0, n_ts == 0  # empty run: any valid flags will do
             if has_ts and n_ts == 0:
                 raise TraceFormatError(f"run in query '{qname}' has timestamps, but the trace has no timestamp names")
-            flags = (FLAG_HAS_TS if has_ts else 0) | (FLAG_HAS_DATA if has_data else 0) | (FLAG_HAS_MEM if has_mem else 0)
+            flags = (FLAG_HAS_TS if has_ts else 0) | (FLAG_HAS_DATA if has_data else 0) | (FLAG_HAS_MEM if has_mem else 0) \
+                | (FLAG_HAS_PLANS if run.plans else 0)
 
             out += [struct.pack("<BBH", TAG_RUN, flags, len(ids))]
             out += [_string(s) for s in ids]
@@ -199,6 +210,15 @@ def dumps(trace: Trace) -> bytes:
                         raise TraceFormatError(f"invocation {idx} has too many data entries ({len(inv.data)})")
                     out.append(struct.pack("<H", len(inv.data)))
                     out += [_DATA_ENTRY.pack(d.items, d.size) for d in inv.data]
+            if run.plans:
+                if len(run.plans) > 0xFFFF:
+                    raise TraceFormatError(f"too many plans in one run ({len(run.plans)})")
+                out.append(struct.pack("<H", len(run.plans)))
+                for record, source in sorted(run.plans.items()):
+                    if not 0 <= record < len(run.invocations):
+                        raise TraceFormatError(f"plan references record {record} beyond the run's {len(run.invocations)}")
+                    b = source.encode("utf-8")
+                    out += [struct.pack("<II", record, len(b)), b]
 
     return b"".join(out)
 
