@@ -56,6 +56,30 @@ def _suite_of(trace_dir: Path) -> str | None:
     return None
 
 
+def _run_record(trace_dir: Path) -> dict | None:
+    """What the benchmark runner recorded about the run (the newest `runs/*.json`): suite, scale factor,
+    start and end, host, planner config and per query the checksum failures and planning times."""
+    recs = sorted((trace_dir / "runs").glob("*.json"), reverse=True)
+    for rec in recs:
+        try:
+            d = json.loads(rec.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        keep = ("runId", "suite", "scaleFactor", "benchmarkType", "configName", "startedAt", "finishedAt",
+                "host", "tag", "plannerConfig", "benchmarkConfig")
+        out = {k: d.get(k) for k in keep if d.get(k) not in (None, "")}
+        out["file"] = rec.name
+        out["records"] = len(recs)
+        out["queries"] = {}
+        for inv in d.get("invocations") or []:
+            if isinstance(inv, dict) and inv.get("name"):
+                out["queries"][inv["name"]] = {k: inv.get(k) for k in ("checksumFailures", "hasChecksum", "planningMs")}
+        return out
+    return None
+
+
 def _find_ci(directory: Path, name: str) -> Path | None:
     """directory/name, the name compared case-insensitively (tpch has both q3.sql and Q10.sql)."""
     exact = directory / name
@@ -90,6 +114,7 @@ class Bundle:
     prog: ddsl.Program
     timings: dict[str, list[float]]
     warnings: list[str] = field(default_factory=list)
+    record: dict | None = None
 
 
 def _stem(path: Path) -> str:
@@ -206,7 +231,7 @@ class Store:
                     timings = dataflow.read_timings(str(tpath))
                 except (OSError, ValueError) as e:
                     warnings.append(f"timings not loaded: {e}")
-            b = Bundle(trace, prog, timings, warnings)
+            b = Bundle(trace, prog, timings, warnings, _run_record(f.path.parent))
             self.bundles.put(tid, b)
             print(f"  loaded {f.id} in {time.time() - t0:.1f}s", flush=True)
             return b
@@ -248,7 +273,7 @@ class Store:
             })
         f = self.file(tid)
         return {"id": tid, "label": f.label, "group": f.group, "mode": f.mode, "path": str(f.path),
-                "queries": queries, "warnings": b.warnings}
+                "queries": queries, "warnings": b.warnings, "record": b.record}
 
     def _run(self, tid: str, q: str, run: int):
         b = self.bundle(tid)

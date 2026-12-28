@@ -28,7 +28,15 @@ The suite (`tpch`, `tpcds`, ...) is the `suite` of the newest run record in `run
 directory name in the path). The default root is `../plume/benchmarks` next to this repository; `--queries DIR`
 (repeatable) replaces it, with DIR holding `<suite>/queries/<query>.sql` or the `.sql` files themselves.
 
-- **Key figures**: traced latency (root invocation), end-to-end latency (`timings.txt`), work (Σ invocation
+- **Run overview** (top; ▾ collapses it to one line): the whole run, every query of the trace, from what is known
+  without going through the invocations: the run record (`runs/*.json`: suite, scale factor, mode, queries ×
+  repetitions, start, duration, host, checksum status; the planner config, with B only the settings that differ) and
+  the latencies. Σ and geomean of the per-query latency (end-to-end from `timings.txt` or traced; per query the median
+  over its runs), and a bar per query (click one to show it): its latency, or with B the ratio B/A on a log scale
+  (▼ B faster, ▲ B slower, grey within ±5 %), sorted or in query order. With B also the geomean ratio, the number of
+  queries faster/unchanged/slower and the queries that move the Σ latency most; without B the slowest queries.
+  *All queries* is a sortable table of every query. With B, totals are over the queries both traces have.
+- **Key figures** of the selected query: traced latency (root invocation), end-to-end latency (`timings.txt`), work (Σ invocation
   durations), busy time (time any invocation ran), planning time and adaptive rounds, invocations, input data,
   peak memory, nodes. With B: both values and the relative change (▲ slower/larger, ▼ faster/smaller).
 - **Where the time goes**: time per phase (the config's bars) as wall-clock time (time during which any invocation

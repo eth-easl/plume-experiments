@@ -6,6 +6,7 @@ import { esc, fmtBytes, fmtMs, fmtNum, fmtDelta, median, mean, h, showTooltip, h
 import { TimelineGroup } from './timeline.js';
 import { DataflowGraph, dataflowLegend } from './graph.js';
 import { renderSqlPanel } from './sql.js';
+import { renderOverview } from './overview.js';
 
 const $ = id => document.getElementById(id);
 const SIDES = ['a', 'b'];
@@ -23,6 +24,12 @@ const S = {
   showSql: localStorage.getItem('tracevis-sql') !== 'off',
   sqlWrap: localStorage.getItem('tracevis-sql-wrap') === 'on',
   sql: {},             // side -> /api/sql result for the shown query
+  ov: {                // run overview (all queries of the traces)
+    metric: localStorage.getItem('tracevis-ov-metric') || 'e2e',
+    order: localStorage.getItem('tracevis-ov-order') || 'sorted',
+    collapsed: localStorage.getItem('tracevis-ov') === 'off',
+    tableSort: null, tableOpen: false,
+  },
 };
 const sqlCache = new Map();  // "id\nquery" -> /api/sql result (a promise while loading)
 
@@ -255,6 +262,8 @@ const SIDE_LABEL = { a: 'A', b: 'B' };
 const chip = s => `<span class="chip ${s}">${SIDE_LABEL[s]}</span>`;
 
 function renderAll(keepZoom) {
+  renderOverviewCard();
+  renderQueryHead();
   renderKpis();
   renderPhases();
   renderRuns();
@@ -268,6 +277,30 @@ function renderAll(keepZoom) {
     notes.push(`${S.query} is only in ${queryInfo('a') ? 'A' : 'B'}`);
   }
   if (!busy) status(notes.length ? '⚠ ' + notes.map(esc).join(' · ') : '', notes.length ? 'info' : '');
+}
+
+// Run overview: every query of the trace(s)
+function renderOverviewCard() {
+  const sides = SIDES.filter(s => S[s].id && S.infos[S[s].id]).map(s => ({
+    s, id: S[s].id, name: traceName(S[s].id), info: S.infos[S[s].id],
+  }));
+  const set = (key, store) => v => { S.ov[key] = v; if (store) localStorage.setItem(store, v); renderOverviewCard(); };
+  renderOverview($('overview'), {
+    sides, query: S.query, metric: S.ov.metric, order: S.ov.order, collapsed: S.ov.collapsed,
+    tableSort: S.ov.tableSort, tableOpen: S.ov.tableOpen,
+    onQuery: q => { setQuery(q); document.getElementById('query-head').scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+    onMetric: set('metric', 'tracevis-ov-metric'), onOrder: set('order', 'tracevis-ov-order'),
+    onCollapse: v => { S.ov.collapsed = v; localStorage.setItem('tracevis-ov', v ? 'off' : 'on'); renderOverviewCard(); },
+    onTableSort: set('tableSort'), onTableOpen: v => { S.ov.tableOpen = v; },
+  });
+}
+
+function renderQueryHead() {
+  const el = $('query-head');
+  const shown = sidesShown();
+  if (!S.query || !shown.length) { el.replaceChildren(); return; }
+  el.innerHTML = `Query <span class="mono">${esc(S.query)}</span>` +
+    shown.map(s => `<span class="scope-run">${chip(s)} run ${S[s].run + 1} of ${queryInfo(s)?.runs.length ?? '?'}</span>`).join('');
 }
 
 // Key figures
@@ -608,6 +641,11 @@ function bindControls() {
     localStorage.setItem('tracevis-sql', S.showSql ? 'on' : 'off');
     renderSql();
     requestAnimationFrame(() => graphs.forEach(g => g.fit()));  // the graphs got wider or narrower
+  });
+  let ovResize = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(ovResize);
+    ovResize = setTimeout(() => document.querySelectorAll('.ov-chart').forEach(b => b._redraw?.()), 120);
   });
   document.addEventListener('keydown', e => {
     if (e.target.matches('input, select, textarea')) return;

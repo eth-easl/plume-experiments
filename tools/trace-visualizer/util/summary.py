@@ -247,3 +247,4 @@ def plans(summary: dict) -> dict[int, list[dict]]:
             "next": [{"key": st["key"], "plan": st["plan"], "fn": st["fn"], "time": st["sumSpan"]} for st in nested],
         })
     return by_top
+
