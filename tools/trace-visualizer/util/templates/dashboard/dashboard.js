@@ -20,7 +20,8 @@ const S = {
   query: null,
   sel: null,           // selected step: {side, key}
   phaseMode: 'wall',
-  df: { metric: 'size', scale: 'sqrt', showInputs: false, labels: true, expandPlans: true },
+  df: { metric: 'size', scale: 'sqrt', showInputs: false, labels: true, expandPlans: true,
+        flatPlans: localStorage.getItem('tracevis-plans') !== 'nested' },
   showSql: localStorage.getItem('tracevis-sql') !== 'off',
   sqlWrap: localStorage.getItem('tracevis-sql-wrap') === 'on',
   sql: {},             // side -> /api/sql result for the shown query
@@ -631,7 +632,24 @@ function bindControls() {
   seg('df-metric', v => { S.df.metric = v; graphs.forEach(g => g.render()); });
   seg('df-scale', v => { S.df.scale = v; graphs.forEach(g => g.render()); });
   $('df-inputs').addEventListener('change', e => { S.df.showInputs = e.target.checked; graphs.forEach(g => { g.render(); g.fit(); }); });
-  $('df-plans').addEventListener('change', e => { S.df.expandPlans = e.target.checked; graphs.forEach(g => { g.render(); g.fit(); }); });
+  $('df-plans').addEventListener('change', e => { S.df.expandPlans = e.target.checked; syncPlanMode(); graphs.forEach(g => { g.render(); g.fit(); }); });
+  const syncPlanMode = () => {
+    $('df-plan-mode').querySelectorAll('button').forEach(b => {
+      const on = (b.dataset.v === 'flat') === S.df.flatPlans;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.disabled = !S.df.expandPlans;
+    });
+  };
+  syncPlanMode();
+  $('df-plan-mode').addEventListener('click', e => {
+    const v = e.target.closest('button')?.dataset.v;
+    if (!v || (v === 'flat') === S.df.flatPlans) return;
+    S.df.flatPlans = v === 'flat';
+    localStorage.setItem('tracevis-plans', v);
+    syncPlanMode();
+    graphs.forEach(g => { g.render(); g.fit(); });
+  });
   $('df-labels').addEventListener('change', e => { S.df.labels = e.target.checked; graphs.forEach(g => g.render()); });
   $('df-fit').addEventListener('click', () => graphs.forEach(g => g.fit()));
   $('df-sql').checked = S.showSql;

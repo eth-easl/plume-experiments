@@ -56,7 +56,20 @@ directory name in the path). The default root is `../plume/benchmarks` next to t
   have the same text, else one block each. *SQL* in the dataflow toolbar hides it; drag the divider to resize it
   (double-click resets).
 - **Dataflow**: the graph of `dataflow.py` for the selected run of each trace. With *Expand plans*, a metafunction
-  application (e.g. `plume_planner`) is drawn as a box holding the plan its planner returned, nested as it
+  application (e.g. `plume_planner`) shows the plans its planner returned, *Flat* (default) or *Nested*.
+  **Flat** draws one graph: the application becomes a frame holding its rounds as bands (each labelled with its
+  planner time and duration). A round sits right of the round whose planner call made it, in the same lane; when a
+  round makes several planner calls (subtrees with their own round barriers), each further subtree continues in a
+  lane of its own below, linked by a dashed fork line. Frames of independent applications (e.g. one per subtree of
+  the root composition) are stacked where their columns overlap, so subtrees that run side by side are drawn side by
+  side, and applications reading another one's results are placed right of it. Every edge runs from the application that
+  produced a set straight to the one reading it, however many planner calls passed the set on, also from one
+  dissolved application into another. This works because a
+  round's first inputs are, in order, the sets its planner call passed in, and a planner call's outputs are, in
+  order, the outputs of the round its planner returned. An edge's tooltip lists the names the set had on the way
+  (e.g. `out_2 q3 → out_2 q3_r1 → out_2 q3_r2`). Sets a planner created for its round (stage templates) are dashed
+  pills, shown with *Composition inputs*. A metafunction application with a round whose plan is not recorded
+  (traces before format v3) is drawn nested. **Nested** draws the plan as it
   executes: each round (`q3_r1`, ...) holds its function applications (invocations, wall clock, input sets with
   sizes) and the metafunction application it makes itself, which in turn holds the next round (`q3_r2`, ...). Traces in format v3
   record the composition each planner returned, so a round also shows its data flow: its input sets on the left

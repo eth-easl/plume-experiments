@@ -189,21 +189,31 @@ function planLayout(a, params) {
 }
 
 function buildGraph(q, settings) {
-  const nodes = [], byKey = new Map();
+  const nodes = [], byKey = new Map(), edges = [];
   const add = n => { n.inEdges = []; n.outEdges = []; nodes.push(n); byKey.set(n.key, n); return n; };
-  q.apps.forEach(a => add({ key: 'a' + a.idx, kind: 'app', app: a, order: a.idx * 10 }));
-  if (settings.showInputs) q.inputs.forEach(c => add({ key: 'i' + c.name, kind: 'in', input: c }));
-  q.outputs.forEach(o => add({ key: 'o' + o.name, kind: 'out', output: o }));
-  const edges = [];
-  q.edges.forEach(e => {
-    const s = byKey.get(keyOf(e.from)), t = byKey.get(keyOf(e.to));
-    if (!s || !t) return;
+  const addEdge = (s, t, e) => {
     const ed = { e, s, t };
     edges.push(ed);
     s.outEdges.push(ed);
     t.inEdges.push(ed);
+    return ed;
+  };
+  // Flat view: metafunction applications whose every round has its recorded plan are dissolved into
+  // their rounds' applications (the others are drawn nested, as without it)
+  const flat = new Set(settings.expandPlans && settings.flatPlans
+    ? q.apps.filter(a => a.plans?.length && a.plans.every(r => r.plan)).map(a => a.idx) : []);
+  q.apps.forEach(a => { if (!flat.has(a.idx)) add({ key: 'a' + a.idx, kind: 'app', app: a, order: a.idx * 10 }); });
+  if (settings.showInputs) q.inputs.forEach(c => add({ key: 'i' + c.name, kind: 'in', input: c }));
+  q.outputs.forEach(o => add({ key: 'o' + o.name, kind: 'out', output: o }));
+  const isFlat = ref => ref.kind === 'app' && flat.has(ref.ref);
+  q.edges.forEach(e => {
+    if (isFlat(e.from) || isFlat(e.to)) return;
+    const s = byKey.get(keyOf(e.from)), t = byKey.get(keyOf(e.to));
+    if (s && t) addEdge(s, t, e);
   });
-  const used = nodes.filter(n => n.kind === 'app' || n.inEdges.length || n.outEdges.length);
+  const { bands, groups } = flat.size ? flattenPlans(q, flat, byKey, add, addEdge, settings.showInputs) : { bands: [], groups: [] };
+
+  const used = nodes.filter(n => n.kind === 'app' || n.kind === 'stage' || n.kind === 'pill' || n.inEdges.length || n.outEdges.length);
   used.forEach(n => {
     if (n.kind === 'app') {
       const a = n.app;
@@ -217,14 +227,236 @@ function buildGraph(q, settings) {
         n.w = Math.max(n.w, n.plans.w);
         n.h = Math.max(n.h, n.plans.h);
       }
+    } else if (n.kind === 'stage') {
+      n.w = n.S.w;
+      n.h = Math.max(n.S.h, new Set(n.inEdges.map(ed => ed.e.param)).size * 17 + 12);
+      n.S.h = n.h;
+    } else if (n.kind === 'pill') {
+      n.w = Math.ceil(textWidth(n.name, 10)) + 16;
+      n.h = PL.pillH;
     } else {
       const label = n.kind === 'in' ? n.input.name : n.output.name;
       n.w = Math.ceil(textWidth(label, 10.5)) + 18;
       n.h = 20;
     }
   });
-  const bounds = used.length ? layout(used, edges) : { w: 100, h: 100 };
-  return { nodes: used, edges, q, bounds };
+  let bounds = { w: 100, h: 100 };
+  if (used.length && bands.length) {
+    flatLayers(used, bands, groups);
+    bounds = layout(used, edges, true, Math.max(...bands.map(b => b.last + 1)), groups);
+    placeBands(bands, groups, bounds);
+  } else if (used.length) {
+    bounds = layout(used, edges);
+  }
+  return { nodes: used, edges, q, bounds, bands, groups };
+}
+
+// ── Flat view of the plans ───────────────────────────────────────────────────
+// The rounds' applications join the graph of the root composition, and every edge runs from the
+// application that produced a set to the one reading it, however many planner calls the set was passed
+// through: a round's first inputs are, in order, the sets its planner call passed in, and the outputs of a
+// planner call are, in order, the outputs of the round its planner returned. Rounds are drawn as bands,
+// in the order they ran; the sets a planner created for its round (e.g. a stage template) are pills in it,
+// shown with the composition inputs.
+
+function flattenPlans(q, flat, byKey, add, addEdge, showInputs) {
+  const bands = [], groups = [];
+  const rootName = q.composition || q.name;
+  const rootRes = new Map();  // root set -> {node producing it, path of names it had on the way}
+  q.edges.forEach(e => {
+    if (e.from.kind === 'app' && flat.has(e.from.ref)) return;
+    const n = byKey.get(keyOf(e.from));
+    if (n && e.set && !rootRes.has(e.set)) rootRes.set(e.set, { node: n, path: [] });
+  });
+
+  // Dissolved applications reading what another one produced come after it
+  const metas = q.apps.filter(a => flat.has(a.idx)), deps = new Map(metas.map(a => [a.idx, new Set()]));
+  q.edges.forEach(e => {
+    if (e.from.kind === 'app' && e.to.kind === 'app' && flat.has(e.from.ref) && flat.has(e.to.ref) && e.from.ref !== e.to.ref)
+      deps.get(e.to.ref).add(e.from.ref);
+  });
+  const order = [], done = new Set();
+  while (order.length < metas.length) {
+    const next = metas.find(a => !done.has(a.idx) && [...deps.get(a.idx)].every(d => done.has(d)))
+      || metas.find(a => !done.has(a.idx));  // a cycle: take the next one as it comes
+    order.push(next);
+    done.add(next.idx);
+  }
+
+  order.forEach(a => {
+    const byPlanner = new Map(a.plans.map(r => [r.plannedBy, r]));
+    // One group per dissolved application, one lane per branch of its planner calls: a round continues its
+    // parent's lane, a round's further planner calls (another subtree, planned on its own) open lanes of their own
+    const group = { meta: a, bands: [], lanes: [] };
+    groups.push(group);
+    const newLane = () => { const ln = { group, idx: group.lanes.length, bands: [] }; group.lanes.push(ln); return ln; };
+    // Sets fed into the metafunction application by the root composition, by the param they are passed as
+    const rootIn = new Map(q.edges.filter(e => e.to.kind === 'app' && e.to.ref === a.idx).map(e => [e.param, e]));
+
+    const round = (r, resolveIn, parent, lane) => {
+      const band = { r, meta: a, group, parent, lane, kids: 0, idx: bands.length, nodes: [], depth: r.depth };
+      bands.push(band);
+      group.bands.push(band);
+      lane.bands.push(band);
+      const plan = r.plan, nData = r.passed ? r.passed.length : 0;
+      const stepOfGroup = new Map(r.steps.map(st => [st.group, st]));
+      const scope = new Map();  // set name in this round -> {node, path}
+      const lookup = name => {
+        if (scope.has(name)) return scope.get(name);
+        const i = plan.inputs.indexOf(name);
+        let res = i >= 0 ? resolveIn(i, name) : null;
+        if (!res && showInputs) {
+          const node = add({ key: `p${r.inv}:${name}`, kind: 'pill', name, round: r, band, lane, idx: i, planner: i < 0 || i >= nData,
+                             order: band.idx * 1000 - 1 });
+          band.nodes.push(node);
+          res = { node, path: [] };
+        }
+        scope.set(name, res);
+        return res;
+      };
+      band.lookup = lookup;
+      plan.statements.forEach((stmt, g) => {
+        if (!stmt.meta) {
+          const st = stepOfGroup.get(g) || null;
+          const S = stageNode(st, stmt, g, q.params);
+          const node = add({ key: `s${r.inv}:${g}`, kind: 'stage', S, round: r, band, lane, order: band.idx * 1000 + g });
+          band.nodes.push(node);
+          stmt.args.forEach(arg => {
+            const k = S.fnParams ? S.fnParams.indexOf(arg.param) : -1;
+            const d = st && k >= 0 ? st.inputs[k] : null;
+            arg.sources.forEach(src => {
+              const res = lookup(src);
+              if (!res) return;
+              addEdge(res.node, node, {
+                set: src, param: arg.param, dist: arg.dist, traced: !!d, shared: arg.sources.length,
+                size: d ? { mean: d.size, n: 1 } : null, items: d ? { mean: d.items, n: 1 } : null,
+                invSize: d?.invSize, invItems: d?.invItems, via: res.path,
+              });
+            });
+          });
+          Object.values(stmt.outputs).forEach(x => scope.set(x, { node, path: [{ set: x, where: r.label }] }));
+          return;
+        }
+        const child = byPlanner.get(`${r.inv}:${g}`);
+        if (!child) return;
+        const cb = round(child, (i, name) => {
+          const src = stmt.passed[i];
+          if (src == null) return null;
+          const res = lookup(src);
+          return res && { node: res.node, path: [...res.path, { set: name, where: child.label }] };
+        }, band, band.kids++ ? newLane() : lane);
+        Object.values(stmt.outputs).forEach((x, k) => {
+          const o = child.plan.outputs[k];
+          if (o == null) return;
+          const res = cb.lookup(o);
+          if (res) scope.set(x, { node: res.node, path: [...res.path, { set: x, where: r.label }] });
+        });
+      });
+      return band;
+    };
+
+    a.plans.filter(r => r.depth === 1).forEach(r => {
+      const b = round(r, (i, name) => {
+        const set = r.passed ? r.passed[i] : name;
+        const e = rootIn.get(set), rs = e ? e.set : set;
+        const pr = rootRes.get(rs);
+        if (!pr) return null;
+        const path = pr.path.length ? pr.path : [{ set: rs, where: rootName }];
+        return { node: pr.node, path: [...path, { set: name, where: r.label }] };
+      }, null, newLane());
+      // The application's outputs in the root composition come from the plan's outputs: edges to the nodes
+      // reading them, and, for applications dissolved later, where to find them
+      a.outs.forEach((set, k) => {
+        const o = r.plan.outputs[k], res = o != null ? b.lookup(o) : null;
+        if (res && !rootRes.has(set)) rootRes.set(set, { node: res.node, path: [...res.path, { set, where: rootName }] });
+      });
+      q.edges.filter(e => e.from.kind === 'app' && e.from.ref === a.idx).forEach(e => {
+        const k = a.outs.indexOf(e.set), o = k >= 0 ? r.plan.outputs[k] : null;
+        const t = byKey.get(keyOf(e.to));
+        if (o == null || !t) return;
+        const res = b.lookup(o);
+        if (!res) return;
+        addEdge(res.node, t, { ...e, via: [...res.path, { set: e.set, where: rootName }] });
+      });
+    });
+    group.bands.forEach(b => { b.metaBands = group.bands; });
+  });
+  return { bands, groups };
+}
+
+/** Layers of the flat view: longest path, with a round right of the round whose planner call made it (only
+ *  that one: with per-subtree barriers, rounds of other subtrees overlap), and a dissolved application's
+ *  first round right of everything feeding the application from outside. */
+function flatLayers(nodes, bands, groups) {
+  const status = new Map(), topo = [];
+  const visit = n => {
+    status.set(n, 1);
+    for (const ed of n.outEdges) {
+      if (status.get(ed.t) === 1) ed.back = true;
+      else if (!status.get(ed.t)) visit(ed.t);
+    }
+    status.set(n, 2);
+    topo.push(n);
+  };
+  nodes.forEach(n => { if (!status.get(n)) visit(n); });
+  topo.reverse();
+  const hasIn = nodes.some(n => n.kind === 'in');
+  nodes.forEach(n => { n.layer = 0; });
+  bands.forEach(b => { b.first = b.last = 0; });
+  for (let pass = 0; pass < bands.length + 3; pass++) {
+    groups.forEach(g => {
+      let m = hasIn ? 0 : -1;
+      g.bands.forEach(b => b.nodes.forEach(n => n.inEdges.forEach(ed => {
+        if (!ed.back && ed.s.kind !== 'in' && ed.s.lane?.group !== g) m = Math.max(m, ed.s.layer);
+      })));
+      g.start = m + 1;
+    });
+    bands.forEach(b => { b.start = b.parent ? b.parent.last + 1 : b.group.start; });
+    topo.forEach(n => {
+      if (n.kind === 'in') return;
+      let l = hasIn ? 1 : 0;
+      n.inEdges.forEach(ed => { if (!ed.back && ed.s.kind !== 'in') l = Math.max(l, ed.s.layer + 1); });
+      if (n.band) l = Math.max(l, n.band.start);
+      n.layer = l;
+    });
+    bands.forEach(b => { b.first = b.start; b.last = Math.max(b.start, ...b.nodes.map(n => n.layer)); });
+  }
+  // Pills sit right before their first reader, inputs one column left of theirs
+  nodes.forEach(n => {
+    if (n.kind === 'pill' && n.outEdges.length) n.layer = Math.max(n.band.first, Math.min(...n.outEdges.map(ed => ed.t.layer)) - 1);
+  });
+  nodes.forEach(n => {
+    if (n.kind === 'in') {
+      n.layer = Math.max(0, Math.min(...n.outEdges.map(ed => ed.t.layer)) - 1);
+      n.order = Math.min(...n.outEdges.map(ed => ed.t.order)) - 5;
+    } else if (n.kind === 'out') {
+      n.order = Math.max(...n.inEdges.map(ed => ed.s.order)) + 5;
+    }
+  });
+  groups.forEach(g => {
+    g.l0 = Math.min(...g.bands.map(b => b.first));
+    g.l1 = Math.max(...g.bands.map(b => b.last));
+  });
+}
+
+// Vertical anatomy of the flat view: a group (dissolved application) has its title, then its lanes; a lane
+// has the titles of its rounds, then their nodes
+const META_HEAD = 26, BAND_TITLE = 28, LANE_PAD = 12, LANE_GAP = 14, GROUP_PAD = 10, GROUP_GAP = 40, CLEAR = 14;
+
+/** The bands' extent, from the columns of the layout and the lanes' places (after it). */
+function placeBands(bands, groups, bounds) {
+  const pad = GAP_X / 2 - 8;
+  bands.forEach(b => {
+    b.x = bounds.colX[b.first] - pad;
+    b.w = bounds.colX[b.last] + bounds.colW[b.last] + pad - b.x;
+    b.y = b.lane.top;
+    b.h = b.lane.h;
+  });
+  groups.forEach(g => {
+    const b = g.bands[0];
+    const x0 = Math.min(...g.bands.map(m => m.x)), x1 = Math.max(...g.bands.map(m => m.x + m.w));
+    b.outer = { x: x0 - 6, w: x1 - x0 + 12, y: g.y, h: g.h };
+  });
 }
 
 const GAP_X = 110;
@@ -232,9 +464,14 @@ const NODE_SEP = 16;
 const DUMMY_SEP = 8;
 const MARGIN = 40;
 
-function layout(nodes, edges) {
+function layout(nodes, edges, fixedLayers = false, minLayers = 0, groups = null) {
+  if (!fixedLayers) assignLayers(nodes);
+  return place(nodes, edges, minLayers, groups);
+}
+
+/** Longest-path layers of the root composition's graph (cycles broken at DFS back edges). */
+function assignLayers(nodes) {
   const apps = nodes.filter(n => n.kind === 'app');
-  const appEdges = edges.filter(ed => ed.s.kind === 'app' && ed.t.kind === 'app');
 
   // Break cycles (DFS back edges), then longest-path layering of the applications
   const status = new Map(), topo = [];
@@ -264,14 +501,19 @@ function layout(nodes, edges) {
       n.order = Math.max(...n.inEdges.map(ed => ed.s.order)) + 5;
     }
   });
+}
 
-  // Dummy nodes for edges spanning several layers
+function place(nodes, edges, minLayers = 0, groups = null) {
+  // Dummy nodes for edges spanning several layers; in the flat view, one within a group's columns runs in
+  // the lane of the node it leads to (or else comes from)
   const all = nodes.slice();
+  const inGroup = (n, l) => n.lane && l >= n.lane.group.l0 && l <= n.lane.group.l1;
   edges.forEach(ed => {
     ed.chain = [ed.s];
     if (!ed.back) {
       for (let l = ed.s.layer + 1; l < ed.t.layer; l++) {
-        const d = { kind: 'dummy', layer: l, w: 0, h: 2, order: ed.s.order + 1, edge: ed };
+        const d = { kind: 'dummy', layer: l, w: 0, h: 2, order: ed.s.order + 1, edge: ed,
+                    lane: inGroup(ed.t, l) ? ed.t.lane : inGroup(ed.s, l) ? ed.s.lane : null };
         all.push(d);
         ed.chain.push(d);
       }
@@ -287,7 +529,7 @@ function layout(nodes, edges) {
     }
   });
 
-  const nLayers = Math.max(...all.map(n => n.layer)) + 1;
+  const nLayers = Math.max(minLayers, ...all.map(n => n.layer + 1));
   const layers = Array.from({ length: nLayers }, () => []);
   all.forEach(n => layers[n.layer].push(n));
   layers.forEach(L => { L.sort((a, b) => a.order - b.order); L.forEach((n, i) => { n.pos = i; }); });
@@ -328,33 +570,14 @@ function layout(nodes, edges) {
   for (let l = 0; l < nLayers; l++) { colX.push(x); x += colW[l] + GAP_X; }
   all.forEach(n => { n.x = colX[n.layer] + (colW[n.layer] - n.w) / 2; n.cx = colX[n.layer] + colW[n.layer] / 2; });
 
-  // y: start stacked, then pull nodes towards their neighbors while keeping order and spacing
-  const sep = (a, b) => a.h / 2 + b.h / 2 + (a.kind === 'dummy' && b.kind === 'dummy' ? DUMMY_SEP : NODE_SEP);
-  layers.forEach(L => {
-    let y = 0;
-    L.forEach((n, i) => { if (i) y += sep(L[i - 1], n); n.y = y; });
-  });
-  const place = (L, desired) => {
-    const a = desired.slice(), b = desired.slice();
-    for (let i = 1; i < L.length; i++) a[i] = Math.max(a[i], a[i - 1] + sep(L[i - 1], L[i]));
-    for (let i = L.length - 2; i >= 0; i--) b[i] = Math.min(b[i], b[i + 1] - sep(L[i], L[i + 1]));
-    L.forEach((n, i) => { n.y = (a[i] + b[i]) / 2; });
-  };
-  for (let it = 0; it < 40; it++) {
-    const down = it % 2 === 0;
-    for (let s = 0; s < nLayers; s++) {
-      const L = layers[down ? s : nLayers - 1 - s];
-      const desired = L.map(n => {
-        const nb = it < 30 ? (down ? n.up : n.down) : n.up.concat(n.down);
-        const ref = nb.length ? nb : n.up.concat(n.down);
-        return ref.length ? ref.reduce((acc, m) => acc + m.y, 0) / ref.length : n.y;
-      });
-      place(L, desired);
-    }
-  }
-  const minY = Math.min(...all.map(n => n.y - n.h / 2));
-  all.forEach(n => { n.y += MARGIN - minY; n.top = n.y - n.h / 2; });
-  const bounds = { w: x - GAP_X + MARGIN, h: Math.max(...all.map(n => n.top + n.h)) + MARGIN };
+  if (groups && groups.length) placeLanes(layers, all, groups, nLayers);
+  else relaxY(layers);
+  const minY = Math.min(...all.map(n => n.y - n.h / 2), ...(groups || []).map(g => g.y));
+  const dy = MARGIN - minY;
+  all.forEach(n => { n.y += dy; n.top = n.y - n.h / 2; });
+  (groups || []).forEach(g => { g.y += dy; g.lanes.forEach(ln => { ln.top += dy; }); });
+  const bottom = Math.max(...all.map(n => n.top + n.h), ...(groups || []).map(g => g.y + g.h));
+  const bounds = { w: x - GAP_X + MARGIN, h: bottom + MARGIN, colX, colW };
 
   // Ports: one per input set (incoming) and per produced set (outgoing), ordered by neighbor position
   nodes.forEach(n => {
@@ -378,6 +601,130 @@ function layout(nodes, edges) {
     assign(n.outEdges, ed => ed.e.set, ed => ed.chain[1].y, 'sy');
   });
   return bounds;
+}
+
+const sep = (a, b) => a.h / 2 + b.h / 2 + (a.kind === 'dummy' && b.kind === 'dummy' ? DUMMY_SEP : NODE_SEP);
+
+/** Places a layer's nodes (in their order) as close to the desired y as spacing allows, within [lo, hi]. */
+function squeeze(L, desired, lo = -Infinity, hi = Infinity) {
+  if (!L.length) return;
+  const d = desired.map((v, i) => Math.min(hi - L[i].h / 2, Math.max(lo + L[i].h / 2, v)));
+  const a = d.slice(), b = d.slice();
+  for (let i = 1; i < L.length; i++) a[i] = Math.max(a[i], a[i - 1] + sep(L[i - 1], L[i]));
+  for (let i = L.length - 2; i >= 0; i--) b[i] = Math.min(b[i], b[i + 1] - sep(L[i], L[i + 1]));
+  L.forEach((n, i) => { n.y = (a[i] + b[i]) / 2; });
+  if (lo === -Infinity && hi === Infinity) return;
+  // Within bounds: push down from the top, then up from the bottom (it fits: the caller checked the room)
+  L.forEach((n, i) => { n.y = Math.max(n.y, i ? L[i - 1].y + sep(L[i - 1], n) : lo + n.h / 2); });
+  for (let i = L.length - 1; i >= 0; i--)
+    L[i].y = Math.min(L[i].y, i + 1 < L.length ? L[i + 1].y - sep(L[i], L[i + 1]) : hi - L[i].h / 2);
+}
+
+/** y: start stacked, then pull nodes towards their neighbors (those `keep` accepts) while keeping order and spacing. */
+function relaxY(layers, keep = null, iters = 40) {
+  const nb = (n, dir) => { const l = dir === 'up' ? n.up : dir === 'down' ? n.down : n.up.concat(n.down); return keep ? l.filter(keep) : l; };
+  layers.forEach(L => {
+    let y = 0;
+    L.forEach((n, i) => { if (i) y += sep(L[i - 1], n); n.y = y; });
+  });
+  for (let it = 0; it < iters; it++) {
+    const down = it % 2 === 0;
+    for (let s = 0; s < layers.length; s++) {
+      const L = layers[down ? s : layers.length - 1 - s];
+      const desired = L.map(n => {
+        const near = it < iters * 3 / 4 ? nb(n, down ? 'up' : 'down') : nb(n, 'both');
+        const ref = near.length ? near : nb(n, 'both');
+        return ref.length ? ref.reduce((acc, m) => acc + m.y, 0) / ref.length : n.y;
+      });
+      squeeze(L, desired);
+    }
+  }
+}
+
+/** Places a layer's free nodes around the groups' frames in it: each in the gap nearest to where it wants
+ *  to be that still has room, in order. */
+function squeezeAround(L, desired, blocks) {
+  const gaps = [];
+  let lo = -Infinity;
+  blocks.forEach(([y0, y1]) => { if (y0 > lo) gaps.push([lo, y0]); lo = Math.max(lo, y1); });
+  gaps.push([lo, Infinity]);
+  const used = gaps.map(() => 0), parts = gaps.map(() => []);
+  let gi = 0;
+  L.forEach((n, i) => {
+    const need = n.h + NODE_SEP;
+    let best = -1, bestD = Infinity;
+    for (let k = gi; k < gaps.length; k++) {
+      const [g0, g1] = gaps[k];
+      if (used[k] + need > g1 - g0) continue;
+      const dist = desired[i] < g0 ? g0 - desired[i] : desired[i] > g1 ? desired[i] - g1 : 0;
+      if (dist < bestD) { best = k; bestD = dist; }
+    }
+    if (best < 0) best = gaps.length - 1;
+    used[best] += need;
+    parts[best].push(i);
+    gi = best;
+  });
+  parts.forEach((idx, k) => {
+    if (idx.length) squeeze(idx.map(i => L[i]), idx.map(i => desired[i]), gaps[k][0] + NODE_SEP / 2, gaps[k][1] - NODE_SEP / 2);
+  });
+}
+
+/** y of the flat view: every lane laid out on its own, lanes packed into their group, groups packed where
+ *  their columns overlap (top to bottom, each as high as it fits); then the free nodes, between the frames. */
+function placeLanes(layers, all, groups, nLayers) {
+  const pack = (items, gap) => {
+    const sky = new Array(nLayers).fill(-Infinity);
+    items.forEach(it => {
+      let y = 0;
+      for (let l = it.l0; l <= it.l1; l++) y = Math.max(y, sky[l] + gap);
+      it.y = y;
+      for (let l = it.l0; l <= it.l1; l++) sky[l] = y + it.h;
+    });
+  };
+  groups.forEach(g => {
+    g.lanes.forEach(ln => {
+      const own = layers.map(L => L.filter(n => n.lane === ln));
+      const items = own.flat();
+      relaxY(own.filter(L => L.length), m => m.lane === ln);
+      const top = items.length ? Math.min(...items.map(n => n.y - n.h / 2)) : 0;
+      const bot = items.length ? Math.max(...items.map(n => n.y + n.h / 2)) : 24;
+      items.forEach(n => { n.ry = n.y - top; });
+      ln.items = items;
+      ln.h = BAND_TITLE + (bot - top) + LANE_PAD;
+      ln.l0 = Math.min(...ln.bands.map(b => b.first), ...items.map(n => n.layer));
+      ln.l1 = Math.max(...ln.bands.map(b => b.last), ...items.map(n => n.layer));
+    });
+    pack(g.lanes, LANE_GAP);
+    g.h = META_HEAD + Math.max(...g.lanes.map(ln => ln.y + ln.h)) + GROUP_PAD;
+  });
+  pack(groups, GROUP_GAP);
+  groups.forEach(g => g.lanes.forEach(ln => {
+    ln.top = g.y + META_HEAD + ln.y;
+    ln.items.forEach(n => { n.y = ln.top + BAND_TITLE + n.ry; });
+  }));
+  // Free nodes: pulled towards all their neighbors, kept out of the frames of the groups in their column
+  const blocks = layers.map((_, l) => groups.filter(g => l >= g.l0 && l <= g.l1)
+    .map(g => [g.y - CLEAR, g.y + g.h + CLEAR]).sort((p, q) => p[0] - q[0]));
+  const free = layers.map(L => L.filter(n => !n.lane));
+  free.forEach(L => { let y = 0; L.forEach((n, i) => { if (i) y += sep(L[i - 1], n); n.y = y; }); });
+  for (let it = 0; it < 40; it++) {
+    const down = it % 2 === 0;
+    for (let s = 0; s < nLayers; s++) {
+      const l = down ? s : nLayers - 1 - s, L = free[l];
+      if (!L.length) continue;
+      const desired = L.map(n => {
+        const near = it < 30 ? (down ? n.up : n.down) : n.up.concat(n.down);
+        const ref = near.length ? near : n.up.concat(n.down);
+        return ref.length ? ref.reduce((acc, m) => acc + m.y, 0) / ref.length : n.y;
+      });
+      squeezeAround(L, desired, blocks[l]);
+    }
+  }
+}
+
+/** The longest of the variants of a title's second part that fits beside its first part (used px) in width. */
+function fitSub(used, width, variants) {
+  return variants.find(v => used + textWidth(v, 10.5) <= width) ?? '';
 }
 
 function edgePath(ed) {
@@ -462,6 +809,7 @@ export class DataflowGraph {
     const width = this.widthScale(graph.edges);
     this.innerWidth = v => (v > 0 ? Math.min(MAX_W, width(v)) : 1.25);
     const qLat = q.traceLatency ? q.traceLatency.mean : null;
+    if (graph.bands.length) this.renderBands(el('g', { class: 'bands' }, this.vp), graph);
     const gEdges = el('g', {}, this.vp), gLabels = el('g', {}, this.vp), gNodes = el('g', {}, this.vp);
     graph.edges.forEach(ed => { ed.w = width(this.edgeValue(ed.e)); });
     graph.edges.slice().sort((a, b) => b.w - a.w).forEach(ed => {
@@ -479,7 +827,7 @@ export class DataflowGraph {
     if (this.settings.labels) {
       const seen = new Set();
       graph.edges.forEach(ed => {
-        if (ed.t.kind !== 'app' || !ed.e.param) return;
+        if ((ed.t.kind !== 'app' && ed.t.kind !== 'stage') || !ed.e.param) return;
         const k = `${ed.t.key}/${ed.e.param}`;
         const t = el('text', { x: ed.t.x - 5, y: ed.ty - Math.max(3, ed.w / 2 + 2), 'text-anchor': 'end', class: 'edge-label' }, gLabels);
         t.textContent = seen.has(k) ? '' : ed.e.param;
@@ -491,7 +839,15 @@ export class DataflowGraph {
       const g = el('g', { class: `node ${n.kind}`, transform: `translate(${n.x},${n.top})` }, gNodes);
       n.g = g;
       let hoverTarget = g;
-      if (n.kind === 'app' && n.plans) {
+      if (n.kind === 'stage') {
+        g.setAttribute('class', `node stage inner${n.S.st ? '' : ' not-run'}`);
+        this.drawStage(g, n.S, n.round, false);
+      } else if (n.kind === 'pill') {
+        g.setAttribute('class', `node pill-node${n.planner ? ' planner' : ''}`);
+        el('rect', { width: n.w, height: n.h, rx: 9 }, g);
+        const t = el('text', { x: n.w / 2, y: n.h / 2 + 3.5, 'text-anchor': 'middle' }, g);
+        t.textContent = n.name;
+      } else if (n.kind === 'app' && n.plans) {
         hoverTarget = this.renderPlans(g, n);
       } else if (n.kind === 'app') {
         const a = n.app, color = fnColor(a.fn);
@@ -528,6 +884,61 @@ export class DataflowGraph {
       });
     });
     this.applyHighlight();
+  }
+
+  /** The flat view: a frame per dissolved metafunction application, a band per round in its lane (a round
+   *  continues the lane of the round that planned it; a further subtree planned there opens a lane below,
+   *  linked to it by a fork line). */
+  renderBands(parent, graph) {
+    graph.groups.forEach(g => {
+      const a = g.meta, mb = g.bands, o = mb[0].outer;
+      const og = el('g', { class: 'flat-meta' }, parent);
+      el('rect', { class: 'flat-meta-box', x: o.x, y: o.y, width: o.w, height: o.h, rx: 8 }, og);
+      el('rect', { x: o.x, y: o.y, width: 4, height: o.h, rx: 2, style: `fill:${fnColor(a.fn)}` }, og);
+      const t = el('text', { x: o.x + 12, y: o.y + 17, class: 'flat-meta-title' }, og);
+      t.textContent = `${a.fn} #${a.idx}`;
+      const planning = a.plans.reduce((acc, r) => acc + (r.planner || 0), 0);
+      const lanes = g.lanes.length;
+      const rounds = `${mb.length} round${mb.length === 1 ? '' : 's'}${lanes > 1 ? ` in ${lanes} branches` : ''}`;
+      const ts = el('tspan', { class: 'sub', dx: 8 }, t);
+      ts.textContent = fitSub(textWidth(t.textContent, 12, 600) + 8, o.w - 20, [
+        `${rounds} · planning ${fmtMs(planning)}${a.lat ? ` · ${fmtMs(a.lat.wall.mean)} in total` : ''}`,
+        `${rounds} · planning ${fmtMs(planning)}`, rounds, `${mb.length}r`]);
+      og.addEventListener('mouseenter', ev => showTooltip(`<div class="tt-title"><span class="sw" style="background:${fnColor(a.fn)}"></span>${esc(a.fn)} <span class="muted">#${a.idx}</span></div>` +
+        `<div class="tt-sub">metafunction application of ${esc(this.q.composition || this.q.name)}, drawn flat: a round follows the round that planned it; subtrees planned on their own run in lanes of their own</div>` +
+        `<table><tr><td class="k">rounds</td><td>${mb.length}, nested ${Math.max(...mb.map(m => m.depth))} deep</td></tr>` +
+        (lanes > 1 ? `<tr><td class="k">branches</td><td>${lanes}</td></tr>` : '') +
+        `<tr><td class="k">planning</td><td>${fmtMs(planning)}</td></tr>${a.lat ? `<tr><td class="k">wall clock</td><td>${fmtMs(a.lat.wall.mean)}</td></tr>` : ''}</table>`, ev));
+      og.addEventListener('mousemove', moveTooltip);
+      og.addEventListener('mouseleave', hideTooltip);
+    });
+    graph.bands.forEach(b => {
+      const r = b.r, p = b.parent;
+      if (p && p.lane !== b.lane) {
+        // Fork: from the planning round's head down to the head of the round in the new lane
+        const x0 = p.x + p.w, y0 = p.y + 14, x1 = b.x, y1 = b.y + 14, xm = (x0 + x1) / 2;
+        el('path', { class: 'flat-fork', d: `M${x0},${y0} H${xm} V${y1} H${x1}` }, parent);
+      }
+      const bg = el('g', { class: `flat-band depth-${b.depth % 2}` }, parent);
+      el('rect', { class: 'flat-band-box', x: b.x, y: b.y, width: b.w, height: b.h, rx: 6 }, bg);
+      const t = el('text', { x: b.x + 8, y: b.y + 18, class: 'flat-band-title' }, bg);
+      t.textContent = r.label;
+      const sub = el('tspan', { class: 'sub', dx: 6 }, t);
+      const pl = r.planner != null ? `planner ${fmtMs(r.planner)}` : null, dur = r.start != null && r.end != null ? fmtMs(r.end - r.start) : null;
+      sub.textContent = fitSub(textWidth(r.label, 11.5, 600) + 6, b.w - 16, [[pl, dur].filter(Boolean).join(' · '), dur || '']);
+      const by = p ? p.r.label : `${b.meta.fn} #${b.meta.idx}`;
+      const forks = b.metaBands.filter(m => m.parent === b).length;
+      bg.addEventListener('mouseenter', ev => showTooltip(`<div class="tt-title">${esc(r.label)} <span class="muted">depth ${r.depth}</span></div>` +
+        `<div class="tt-sub">the plan returned by the planner call of ${esc(by)}${p && p.lane !== b.lane ? ', a subtree planned on its own (own lane)' : ''}</div><table>` +
+        (r.planner != null ? `<tr><td class="k">planner</td><td>${fmtMs(r.planner)}</td></tr>` : '') +
+        (r.start != null ? `<tr><td class="k">starts</td><td>${fmtMs(r.start)}</td></tr>` : '') +
+        (r.start != null && r.end != null ? `<tr><td class="k">duration</td><td>${fmtMs(r.end - r.start)} <span class="muted">until its last nested round ends</span></td></tr>` : '') +
+        `<tr><td class="k">applications</td><td>${r.steps.length}</td></tr>` +
+        (forks ? `<tr><td class="k">planner calls</td><td>${forks}${forks > 1 ? ' <span class="muted">(subtrees continue in their own lanes)</span>' : ''}</td></tr>` : '') +
+        `</table>`, ev));
+      bg.addEventListener('mousemove', moveTooltip);
+      bg.addEventListener('mouseleave', hideTooltip);
+    });
   }
 
   /** Draws a note block (the "what" line, then the operator chips) with its top at y; returns its height. */
@@ -635,36 +1046,8 @@ export class DataflowGraph {
     });
 
     R.stages.forEach(S => {
-      const st = S.st, sc = fnColor(S.fn);
-      const sg = el('g', { class: 'inner' + (st ? '' : ' not-run'), transform: `translate(${S.x},${S.y})` }, rg);
-      el('rect', { class: 'box', width: S.w, height: S.h, rx: 5 }, sg);
-      el('rect', { x: 0, y: 0, width: 3, height: S.h, rx: 1.5, style: `fill:${sc}` }, sg);
-      const st1 = el('text', { x: 10, y: 15, 'font-size': 12, 'font-weight': 600 }, sg);
-      st1.textContent = S.fn;
-      const gi = el('tspan', { class: 'sub', 'font-weight': 400, dx: 6 }, st1);
-      gi.textContent = `#${S.g}`;
-      const st2 = el('text', { x: 10, y: 29, class: 'sub' }, sg);
-      st2.textContent = S.sub;
-      let ly = 42;
-      ly += this.renderNote(sg, S.note, 10, ly - 9);
-      if (S.outs) {
-        const ot = el('text', { x: 10, y: ly, class: 'port' }, sg);
-        ot.textContent = `→ ${S.outs}`;
-        ly += 13;
-      }
-      S.lines.forEach((line, k) => {
-        const lt = el('text', { x: 10, y: ly + 13 * k, class: 'port' }, sg);
-        lt.textContent = line;
-      });
-      if (!st) return;
-      this.inner.set(st.key, sg);
-      sg.addEventListener('mouseenter', ev => showTooltip(this.stageTooltip(st, r, S.stmt), ev));
-      sg.addEventListener('mousemove', moveTooltip);
-      sg.addEventListener('mouseleave', hideTooltip);
-      sg.addEventListener('click', ev => {
-        ev.stopPropagation();
-        this.onSelectStep(this.side, this.selectedStep === st.key ? null : st.key);
-      });
+      const sg = el('g', { class: 'inner' + (S.st ? '' : ' not-run'), transform: `translate(${S.x},${S.y})` }, rg);
+      this.drawStage(sg, S, r, true);
     });
 
     // The metafunction applications this round makes, each holding the round its planner returned
@@ -701,6 +1084,41 @@ export class DataflowGraph {
         });
       }
     });
+  }
+
+  /** Draws a function application of a plan into sg (its origin at the node's corner); with `own`, also
+   *  its tooltip and click (the flat view's nodes get them from render()). */
+  drawStage(sg, S, r, own) {
+    const st = S.st, sc = fnColor(S.fn);
+    el('rect', { class: 'box', width: S.w, height: S.h, rx: 5 }, sg);
+    el('rect', { x: 0, y: 0, width: 3, height: S.h, rx: 1.5, style: `fill:${sc}` }, sg);
+    const st1 = el('text', { x: 10, y: 15, 'font-size': 12, 'font-weight': 600 }, sg);
+    st1.textContent = S.fn;
+    const gi = el('tspan', { class: 'sub', 'font-weight': 400, dx: 6 }, st1);
+    gi.textContent = `#${S.g}`;
+    const st2 = el('text', { x: 10, y: 29, class: 'sub' }, sg);
+    st2.textContent = S.sub;
+    let ly = 42;
+    ly += this.renderNote(sg, S.note, 10, ly - 9);
+    if (S.outs) {
+      const ot = el('text', { x: 10, y: ly, class: 'port' }, sg);
+      ot.textContent = `→ ${S.outs}`;
+      ly += 13;
+    }
+    S.lines.forEach((line, k) => {
+      const lt = el('text', { x: 10, y: ly + 13 * k, class: 'port' }, sg);
+      lt.textContent = line;
+    });
+    if (!st) return;
+    this.inner.set(st.key, sg);
+    sg.addEventListener('click', ev => {
+      ev.stopPropagation();
+      this.onSelectStep(this.side, this.selectedStep === st.key ? null : st.key);
+    });
+    if (!own) return;
+    sg.addEventListener('mouseenter', ev => showTooltip(this.stageTooltip(st, r, S.stmt), ev));
+    sg.addEventListener('mousemove', moveTooltip);
+    sg.addEventListener('mouseleave', hideTooltip);
   }
 
   innerEdgeTooltip(e, r) {
@@ -923,11 +1341,24 @@ export class DataflowGraph {
   // ── Tooltips (as in dataflow.js) ───────────────────────────────────────────
 
   nodeName(n) {
+    if (n.kind === 'stage') return `#${n.S.g} ${n.S.fn} (${n.round.label})`;
+    if (n.kind === 'pill') return `${n.name} (${n.planner ? 'created by the planner for' : 'input of'} ${n.round.label})`;
     return n.kind === 'app' ? `#${n.app.idx} ${n.app.fn}` : n.kind === 'in' ? `input ${n.input.name}` : `output ${n.output.name}`;
   }
 
   nodeTooltip(n) {
     const q = this.q;
+    if (n.kind === 'stage') {
+      if (n.S.st) return this.stageTooltip(n.S.st, n.round, n.S.stmt);
+      return `<div class="tt-title"><span class="sw" style="background:${fnColor(n.S.fn)}"></span>${esc(n.S.fn)} <span class="muted">#${n.S.g}</span></div>` +
+        `<div class="tt-sub">statement ${n.S.g} of plan ${esc(n.round.label)}: not run (no invocations)</div>` + noteHtml(n.S.note);
+    }
+    if (n.kind === 'pill') {
+      return `<div class="tt-title">${esc(n.name)}</div><div class="tt-sub">${n.planner
+        ? `created by the planner for ${esc(n.round.label)} (an input set of its plan)`
+        : `input ${n.idx} of ${esc(n.round.label)}; where it comes from is not known`}</div>` +
+        `<div class="tt-sub">read by ${n.outEdges.map(ed => esc(this.nodeName(ed.t))).join(', ')}</div>`;
+    }
     if (n.kind !== 'app') {
       const isIn = n.kind === 'in';
       const name = isIn ? n.input.name : n.output.name;
@@ -985,17 +1416,21 @@ export class DataflowGraph {
 
   edgeTooltip(ed) {
     const e = ed.e;
-    const target = ed.t.kind === 'app' ? `${esc(this.nodeName(ed.t))} · <b>${esc(e.param)}</b>` : `composition output ${esc(e.set)}`;
+    const target = ed.t.kind === 'app' || ed.t.kind === 'stage' ? `${esc(this.nodeName(ed.t))} · <b>${esc(e.param)}</b>` : `composition output ${esc(e.set)}`;
     let h = `<div class="tt-title"><span class="sw" style="background:${distColor(e.dist)}"></span>${esc(e.set)} → ${target}</div>`;
     h += `<div class="tt-sub">from ${esc(this.nodeName(ed.s))}${e.dist ? ` · distribution <b>${esc(e.dist)}</b>` : ''}</div>`;
+    if (e.via && e.via.length > 1) {
+      h += `<div class="tt-section">Passed through ${e.via.length - 1} planner call${e.via.length === 2 ? '' : 's'}</div>` +
+           `<div class="tt-via">${e.via.map(v => `<span class="mono">${esc(v.set)}</span> <span class="muted">${esc(v.where)}</span>`).join(' → ')}</div>`;
+    }
     if (!e.traced || !e.size) return h + '<div class="tt-note">No data recorded for this edge.</div>';
     h += '<table>';
     h += `<tr><td class="k">Size</td><td>${fmtStat(e.size, fmtBytes)}</td></tr>`;
     h += `<tr><td class="k">Items</td><td>${fmtStat(e.items, fmtNum)}</td></tr>`;
-    if (ed.t.kind === 'app') h += `<tr><td class="k">Per invocation</td><td>${fmtRange(e.invItems, fmtNum)} items · ${fmtRange(e.invSize, fmtBytes)}</td></tr>`;
+    if ((ed.t.kind === 'app' || ed.t.kind === 'stage') && e.invItems) h += `<tr><td class="k">Per invocation</td><td>${fmtRange(e.invItems, fmtNum)} items · ${fmtRange(e.invSize, fmtBytes)}</td></tr>`;
     h += '</table>';
     if (e.shared > 1) h += `<div class="tt-note">${esc(e.param)} is fed by ${e.shared} sets; the values are for the combined input set.</div>`;
-    if (e.dist === 'all' && ed.t.kind === 'app') h += '<div class="tt-note">Distribution <b>all</b>: every invocation receives the whole set, so the total counts it once per invocation.</div>';
+    if (e.dist === 'all' && ed.t.kind !== 'out') h += '<div class="tt-note">Distribution <b>all</b>: every invocation receives the whole set, so the total counts it once per invocation.</div>';
     return h;
   }
 }

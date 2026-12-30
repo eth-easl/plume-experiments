@@ -361,3 +361,18 @@ table.data th.sortable:hover, table.data th.sorted { color: var(--text-primary);
 .scope-head { font-size: 15px; font-weight: 650; margin: 4px 0 10px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; scroll-margin-top: 90px; }
 .scope-head:empty { display: none; }
 .scope-run { font-size: 12px; font-weight: 400; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; }
+
+/* Flat view of the plans: rounds as bands, framed by their metafunction application */
+.flat-meta-box { fill: none; stroke: var(--accent); stroke-dasharray: 5 3; stroke-width: 1.2; }
+.flat-meta-title { font-size: 12px; font-weight: 600; fill: var(--text-primary); }
+.flat-meta-title .sub, .flat-band-title .sub { font-weight: 400; }
+.flat-band-box { stroke: var(--band-line); stroke-width: 1; }
+.flat-band.depth-0 .flat-band-box { fill: var(--band-2); }
+.flat-band.depth-1 .flat-band-box { fill: var(--band); }
+.flat-band-title { font-size: 11.5px; font-weight: 600; fill: var(--text-primary); }
+.flat-band:hover .flat-band-box { stroke: var(--accent); }
+.flat-fork { fill: none; stroke: var(--band-line); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.node.stage.hl > rect.box { stroke: var(--text-secondary); }
+.tt-via { max-width: 520px; white-space: normal; line-height: 1.6; }
+.seg button:disabled { opacity: .45; cursor: default; }
+.flat-band tspan.sub, .flat-meta tspan.sub { fill: var(--text-muted); font-size: 10.5px; }
