@@ -27,7 +27,7 @@ from html import escape
 from pathlib import Path
 
 from .config import Config
-from .ddsl import Composition, Function, Program
+from .ddsl import Composition, Function, Program, parse_note
 from .layout import _resolve
 from .model import Invocation, Run, Trace
 
@@ -236,6 +236,8 @@ def build_query(name: str, runs: list[Run], comp: Composition | None, prog: Prog
             fname = ",".join(sorted(ids)) or "?"
         n_entries = max((len(inv.data) for invs in data_invs for inv in invs if inv.data), default=0)
         fn = _function_for(prog, fname, n_entries)
+        if st is not None:
+            fn = st.function(fn)
         n_slots = max(n_entries, len(fn.params))
 
         sets = []
@@ -269,6 +271,7 @@ def build_query(name: str, runs: list[Run], comp: Composition | None, prog: Prog
             "fn": fname,
             "outs": [st.outputs[o] for o in fn.outputs if o in st.outputs] if st else [],
             "by": st.by if st else None,
+            "note": parse_note(st.note) if st else None,
             "inv": _stat([len(invs) for invs in runs_invs]),
             "nodes": {"count": _stat(node_counts), "ids": node_ids},
             "sets": sets,

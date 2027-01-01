@@ -5,9 +5,25 @@ const BARS = DATA.bars;
 
 let rowH = 5;
 const AXIS_H = 24;
-const PAD_L = 8;
+const PAD_L = 72;  // left gutter for the section labels
+const MIN_BAND_H = 14;  // minimum height of a section, so its label fits
 const PAD_R = 8;
 const REMOTE_ALPHA = 0.08;
+
+// Every section (the root composition, the plans of metafunctions, ...) gets its own band of rows
+function bands(qdata) {
+  let y = AXIS_H;
+  return qdata.sections.map(sec => {
+    const band = { y0: y, h: Math.max(sec.num_slots * rowH, MIN_BAND_H) };
+    y += band.h;
+    return band;
+  });
+}
+
+function contentHeight(qdata) {
+  const b = bands(qdata);
+  return b.length ? b[b.length - 1].y0 + b[b.length - 1].h : AXIS_H;
+}
 
 // Shared view state — all canvases for the same query are synced
 let activeQuery = QUERY_NAMES[0];
@@ -160,7 +176,7 @@ function resizeAndRedrawAll() {
   traceCanvases().forEach(c => {
     const qdata = runData(c.dataset.trace);
     if (!qdata) return;
-    c.height = qdata.num_slots * rowH + AXIS_H;
+    c.height = contentHeight(qdata);
     drawCanvas(c, qdata);
   });
 }
@@ -278,7 +294,7 @@ function setupCanvas(canvas, qdata, traceIdx) {
   canvas.parentNode.replaceChild(c, canvas);
   c.dataset.trace = traceIdx;
   c.width = c.parentElement.clientWidth || window.innerWidth;
-  c.height = qdata.num_slots * rowH + AXIS_H;
+  c.height = contentHeight(qdata);
   attachEvents(c, qdata);
 }
 
@@ -307,6 +323,19 @@ function drawCanvas(canvas, qdata) {
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, W, H);
 
+  // Sections: tint their extent
+  const B = bands(qdata);
+  qdata.sections.forEach((sec, si) => {
+    const { y0, h } = B[si];
+    if (sec.start !== null && sec.end !== null) {
+      const sx0 = Math.max(toX(sec.start), PAD_L), sx1 = Math.min(toX(sec.end), W - PAD_R);
+      if (sx1 > sx0) {
+        ctx.fillStyle = si % 2 ? '#f1eefc' : '#f6f4fd';
+        ctx.fillRect(sx0, y0, sx1 - sx0, h);
+      }
+    }
+  });
+
   // Grid lines
   ctx.strokeStyle = '#e8e8e8';
   ctx.lineWidth = 1;
@@ -322,7 +351,7 @@ function drawCanvas(canvas, qdata) {
     const x0 = toX(inv.start);
     const x1 = toX(inv.end);
     if (x1 < PAD_L || x0 > W - PAD_R) return;
-    const y = AXIS_H + inv.slot * rowH;
+    const y = B[inv.section].y0 + inv.slot * rowH;
     const w = Math.max(x1 - x0, 1);
 
     // Group/node filters dim whole bars; the bar filter keeps bars visible
@@ -370,6 +399,37 @@ function drawCanvas(canvas, qdata) {
 
     ctx.globalAlpha = 1;
   });
+
+  // Gutter with the section labels, drawn over bars panned to its left
+  ctx.fillStyle = '#fafafa';
+  ctx.fillRect(0, AXIS_H, PAD_L - 2, H - AXIS_H);
+  ctx.strokeStyle = '#e8e8e8';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(PAD_L - 1.5, AXIS_H);
+  ctx.lineTo(PAD_L - 1.5, H);
+  ctx.stroke();
+  ctx.font = '10px SF Mono, Fira Code, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  qdata.sections.forEach((sec, si) => {
+    const { y0, h } = B[si];
+    if (si > 0) {
+      ctx.strokeStyle = '#c4bce6';
+      ctx.beginPath();
+      ctx.moveTo(0, y0 + 0.5);
+      ctx.lineTo(W, y0 + 0.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#555';
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, y0, PAD_L - 6, h);
+    ctx.clip();
+    ctx.fillText(sec.label, 6, y0 + Math.min(h, 3 * MIN_BAND_H) / 2);
+    ctx.restore();
+  });
+  ctx.textBaseline = 'alphabetic';
 
   // Axis, drawn last so bars never cover it
   ctx.fillStyle = '#f8f8f8';
@@ -429,9 +489,13 @@ function attachEvents(c, qdata) {
   c.addEventListener('mousemove', e => {
     if (drag && e.buttons === 1) return;
     const inv = hitTest(c, qdata, e);
+    const sec = inv ? null : sectionAt(c, qdata, e);
     if (inv) {
       showTooltip(e, inv);
       c.style.cursor = 'pointer';
+    } else if (sec) {
+      showSectionTooltip(e, sec);
+      c.style.cursor = 'crosshair';
     } else {
       tooltip.style.display = 'none';
       c.style.cursor = 'crosshair';
@@ -454,8 +518,40 @@ function hitTest(canvas, qdata, e) {
   const rect = canvas.getBoundingClientRect();
   const drawW = canvas.width - PAD_L - PAD_R;
   const time = sharedView.start + ((e.clientX - rect.left - PAD_L) / drawW) * sharedView.duration;
-  const slot = Math.floor((e.clientY - rect.top - AXIS_H) / rowH);
-  return qdata.invocations.find(inv => inv.slot === slot && time >= inv.start && time <= inv.end) || null;
+  const y = e.clientY - rect.top;
+  const si = bands(qdata).findIndex(b => y >= b.y0 && y < b.y0 + b.h);
+  if (si < 0) return null;
+  const slot = Math.floor((y - bands(qdata)[si].y0) / rowH);
+  return qdata.invocations.find(inv =>
+    inv.section === si && inv.slot === slot && time >= inv.start && time <= inv.end) || null;
+}
+
+// The section whose label is under the cursor (in the gutter)
+function sectionAt(canvas, qdata, e) {
+  const rect = canvas.getBoundingClientRect();
+  if (e.clientX - rect.left >= PAD_L) return null;
+  const y = e.clientY - rect.top;
+  const si = bands(qdata).findIndex(b => y >= b.y0 && y < b.y0 + b.h);
+  return si < 0 ? null : qdata.sections[si];
+}
+
+function placeTooltip(e, tooltip) {
+  tooltip.style.display = 'block';
+  const tx = Math.min(e.clientX + 16, window.innerWidth - 330);
+  const ty = Math.min(e.clientY + 10, window.innerHeight - tooltip.offsetHeight - 10);
+  tooltip.style.left = tx + 'px';
+  tooltip.style.top = ty + 'px';
+}
+
+function showSectionTooltip(e, sec) {
+  const tooltip = document.getElementById('tooltip');
+  let html = `<div class="tt-title">${escapeHtml(sec.label)}</div>`;
+  if (sec.start !== null && sec.end !== null) {
+    html += `<div class="tt-row"><span class="tt-label">start</span><span class="tt-val">${sec.start.toFixed(2)} ms</span></div>`;
+    html += `<div class="tt-row"><span class="tt-label">duration</span><span class="tt-val">${(sec.end - sec.start).toFixed(2)} ms</span></div>`;
+  }
+  tooltip.innerHTML = html;
+  placeTooltip(e, tooltip);
 }
 
 function showTooltip(e, inv) {
@@ -467,6 +563,7 @@ function showTooltip(e, inv) {
   let html = `<div class="tt-title">${escapeHtml(inv.id)}${idxSuffix}</div>`;
   html += row('start', `${inv.start.toFixed(2)} ms`);
   html += row('duration', `${(inv.end - inv.start).toFixed(2)} ms`);
+  if (inv.plan) html += row('plan', escapeHtml(inv.plan));
   if (inv.on_remote) html += row('execution', 'remote', 'color:#89b4fa');
   if (inv.node_id !== null && inv.node_id !== undefined) html += row('node', inv.node_id);
   if (inv.group !== null) html += row('group', `#${inv.group} &nbsp;<span class="tt-idx">(${inv.group_size} invocations)</span>`, 'color:#6c7086');
@@ -490,12 +587,7 @@ function showTooltip(e, inv) {
     </div>`;
   });
   tooltip.innerHTML = html;
-  tooltip.style.display = 'block';
-
-  const tx = Math.min(e.clientX + 16, window.innerWidth - 330);
-  const ty = Math.min(e.clientY + 10, window.innerHeight - tooltip.offsetHeight - 10);
-  tooltip.style.left = tx + 'px';
-  tooltip.style.top = ty + 'px';
+  placeTooltip(e, tooltip);
 }
 
 // ── Keyboard shortcuts ───────────────────────────────────────────────────────

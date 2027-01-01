@@ -23,7 +23,7 @@ def build_data(traces: list[tuple[str, Trace]], cfg: Config) -> dict:
         js_traces.append({
             "name": label,
             "queries": {
-                qname: {"runs": [layout_run(run, trace.ts_names, cfg) for run in runs]}
+                qname: {"runs": [layout_run(run, trace.ts_names, cfg, qname) for run in runs]}
                 for qname, runs in trace.queries.items()
             },
         })

@@ -1,4 +1,4 @@
-# Trace File Format (v2)
+# Trace File Format (v3)
 
 Binary, little-endian. Conventional file extension: `.plmt`.
 
@@ -28,7 +28,7 @@ A file consists of a header followed by a sequence of tagged blocks until EOF.
 | Field      | Type          | Description                                  |
 |------------|---------------|----------------------------------------------|
 | magic      | 4 bytes       | ASCII `PLMT`                                 |
-| version    | `u8`          | `2`                                          |
+| version    | `u8`          | `3` if any run has `HAS_PLANS`, else `2` (readers accept both) |
 | n_ts       | `u8`          | number of timestamps per invocation          |
 | ts_names   | `str` × n_ts  | timestamp names, in the order they appear in each record |
 
@@ -55,6 +55,8 @@ All run blocks that follow belong to this query, until the next query block. A q
 | ids       | `str` × n_ids      | invocation ids (e.g. `plume_stage`), referenced by index |
 | n_records | `u32`              | number of invocation records                       |
 | records   | record × n_records | see below                                          |
+| n_plans   | `u16`              | only if `HAS_PLANS`: number of plans               |
+| plans     | plan × n_plans     | only if `HAS_PLANS`: see below                     |
 
 A run block must be preceded by a query block.
 
@@ -65,6 +67,7 @@ A run block must be preceded by a query block.
 | 0   | `HAS_TS`   | every record of this run contains `ts` |
 | 1   | `HAS_DATA` | every record of this run contains `n_data` and `data` |
 | 2   | `HAS_MEM`  | every record of this run contains `max_mem` |
+| 3   | `HAS_PLANS` | the run has a plan table after its records (version 3 only) |
 
 At least one of `HAS_TS` and `HAS_DATA` must be set (`HAS_MEM` alone is not enough), and all other bits must be `0`. `HAS_TS` requires `n_ts > 0`. The flags apply to the whole run, so runs with and without timestamps, data or memory can be mixed in one file.
 
@@ -99,6 +102,20 @@ Records must be ordered so that a parent precedes all of its children (e.g. a pr
 A run without `HAS_TS` has no timing information; its records still carry the invocation tree, ids, nodes and data.
 A run without `HAS_MEM` has no memory information.
 
+#### Plan
+
+The source of a composition that was not registered beforehand: the plan a metafunction's planner returned,
+recorded on the plan's own invocation (e.g. `q3_r1`, the child of the metafunction application next to its
+`<id>::planner` child).
+
+| Field  | Type  | Description |
+|--------|-------|-------------|
+| record | `u32` | index of the plan's invocation record within this run |
+| length | `u32` | byte length of the source |
+| source | bytes | the composition DSL as returned by the planner (UTF-8, no terminator) |
+
+Statement `g` of the plan's composition is child group `g` of its invocation, as for the root composition.
+
 ## Mapping from the tracer's JSON output
 
 One JSON invocation tree (see `example.json`) becomes one run block:
@@ -111,10 +128,13 @@ One JSON invocation tree (see `example.json`) becomes one run block:
 | `data`      | `n_data` and the data entries, in array order |
 | `maxMem`    | `max_mem` (bytes) |
 | `children`  | a list of child groups; each child gets `parent` = the index of this record and `group` = the index of its group in this list |
+| `plan`      | a plan entry for this record (sets `HAS_PLANS`) |
 
 `ts` and `data` are each optional, but at least one must be present. `HAS_TS` is set if the invocations have `ts`, `HAS_DATA` if they have `data`; within one JSON tree, either all invocations have a field or none do. An empty `data` array (`[]`) counts as present and is stored as `n_data = 0`.
 
 `maxMem` is optional. `HAS_MEM` is set if any invocation of the tree has it; invocations without it are stored with `max_mem = 0`.
+
+`plan` is optional: dandelion sets it (with tracing enabled) on the invocation of every composition a metafunction's planner returned.
 
 The timestamp names are not part of the JSON output; the writer supplies them in the header.
 

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trace Dashboard</title>
+<link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+<header id="top">
+  <div class="bar">
+    <h1>Trace Dashboard</h1>
+    <label class="pick side-a"><span class="chip a">A</span><select id="trace-a" aria-label="Trace A"></select></label>
+    <label class="pick"><span class="ctl-label">Run</span><select id="run-a" aria-label="Run of trace A"></select></label>
+    <span class="sep"></span>
+    <label class="pick side-b"><span class="chip b">B</span><select id="trace-b" aria-label="Trace B (comparison)"></select></label>
+    <label class="pick" id="run-b-wrap"><span class="ctl-label">Run</span><select id="run-b" aria-label="Run of trace B"></select></label>
+    <button id="counterpart" class="btn" title="Compare A with its static/adaptive counterpart in the same directory">⇄ static/adaptive</button>
+    <button id="swap" class="btn" title="Swap A and B">Swap</button>
+    <span class="grow"></span>
+    <button id="rescan" class="btn" title="Search the result directories for new traces">Rescan</button>
+    <button id="theme" class="btn" title="Toggle light/dark">◐</button>
+  </div>
+  <div class="bar queries">
+    <span class="ctl-label">Query</span>
+    <button id="q-prev" class="btn" title="Previous query ( [ )">‹</button>
+    <select id="query" aria-label="Query"></select>
+    <button id="q-next" class="btn" title="Next query ( ] )">›</button>
+    <div id="query-strip" aria-label="All queries"></div>
+  </div>
+</header>
+
+<div id="status" role="status"></div>
+
+<main id="main">
+  <section class="card ov-card" id="overview" aria-label="Run overview"></section>
+
+  <h2 class="scope-head" id="query-head"></h2>
+  <section id="kpis" class="kpis"></section>
+
+  <div class="grid-2">
+    <section class="card" id="phase-card">
+      <div class="card-head">
+        <h2>Where the time goes</h2>
+        <div class="seg" id="phase-mode">
+          <button data-v="wall" class="active" title="Time during which at least one invocation was in the phase">Wall clock</button>
+          <button data-v="sum" title="Phase durations summed over all invocations (total work)">Σ invocations</button>
+        </div>
+      </div>
+      <div id="phase-chart"></div>
+      <div id="phase-table" class="table-wrap"></div>
+      <p class="caption">Phases overlap across parallel invocations, so the wall-clock bars can add up to more than the latency. Click a phase to show only it in the timelines.</p>
+    </section>
+    <section class="card" id="runs-card">
+      <div class="card-head"><h2>Runs</h2><span class="caption" id="runs-caption"></span></div>
+      <div id="runs"></div>
+      <div id="sections"></div>
+    </section>
+  </div>
+
+  <section class="card" id="tl-card">
+    <div class="card-head">
+      <h2>Timeline</h2>
+      <label class="ctl">Row height <input type="range" id="rowh" min="2" max="40" value="5"> <span id="rowh-val">5</span>px</label>
+      <button id="fit-rows" class="btn">Fit rows</button>
+      <button id="reset-view" class="btn" title="Reset zoom (R)">Reset zoom</button>
+      <span class="grow"></span>
+      <span class="caption">Ctrl/⌘+scroll zoom · drag pan · Shift+scroll row height · click a bar to highlight its step · double-click zooms to it</span>
+    </div>
+    <div id="phase-legend" class="legend"></div>
+    <div id="node-legend" class="legend"></div>
+    <div id="timelines"></div>
+  </section>
+
+  <section class="card" id="df-card">
+    <div class="card-head">
+      <h2>Dataflow</h2>
+      <div class="ctl"><span class="ctl-label">Edge width</span>
+        <div class="seg" id="df-metric"><button data-v="size" class="active">Size</button><button data-v="items">Items</button></div>
+      </div>
+      <div class="ctl"><span class="ctl-label">Scale</span>
+        <div class="seg" id="df-scale"><button data-v="log">log</button><button data-v="sqrt" class="active">√</button><button data-v="linear">linear</button></div>
+      </div>
+      <label class="ctl" title="Draw the rounds returned by planners inside the metafunction application"><input type="checkbox" id="df-plans" checked> Expand plans</label>
+      <div class="seg" id="df-plan-mode" title="How to draw the rounds of a metafunction application">
+        <button data-v="flat" title="One graph: the rounds as bands, subtrees in lanes of their own, edges run straight from the producing application to the reading one across planner calls">Flat</button><button data-v="nested" title="Each round nested inside the planner call that returned it">Nested</button>
+      </div>
+      <label class="ctl"><input type="checkbox" id="df-inputs"> Composition inputs</label>
+      <label class="ctl"><input type="checkbox" id="df-labels" checked> Input set labels</label>
+      <label class="ctl" title="Show the query's SQL next to the dataflow"><input type="checkbox" id="df-sql" checked> SQL</label>
+      <button id="df-fit" class="btn">Fit</button>
+      <span class="grow"></span>
+      <span id="df-legend" class="legend inline"></span>
+    </div>
+    <div id="df-split" class="df-split">
+      <aside id="sql-panel" class="sql-panel" aria-label="SQL of the query"></aside>
+      <div id="sql-resizer" class="sql-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the SQL panel"
+           tabindex="0" title="Drag to resize the SQL panel (double-click: reset)"></div>
+      <div id="dataflows" class="df-row"></div>
+    </div>
+    <p class="caption">Left: the query's SQL (from the trace's directory or the benchmark's query folder; toggle with “SQL”, drag the divider to resize). Right: the root composition of the query. With “Expand plans”, a metafunction application shows the plans its planner returned. <b>Flat</b> (default) draws one graph: every metafunction application is a frame and every round a band, right of the round whose planner call made it; a subtree planned on its own (per-subtree barriers) continues in its own lane, linked by a dashed fork line, and independent applications are stacked. Each edge runs from the application that produced a set straight to the one reading it, however many planner calls passed it on (its tooltip lists the names it had on the way); sets a planner created for its round (e.g. stage templates) are dashed pills, shown with “Composition inputs”. <b>Nested</b> draws the plan as it runs: each round holds its function applications and the planner call that returns the next round. Inside a round, the pills on the left are its input sets: the first are passed in by the metafunction application (dotted lines), the dashed ones are created by the planner. Edges show which sets feed each input. Applications that never ran are dashed. Traces older than format v3 do not record the plans, so their rounds have no edges. Zoom with the − / + buttons in the graph's corner, double-click (Shift: out), the keys + − 0 1, or the scroll wheel after clicking into the graph (Ctrl/⌘+scroll anytime); ⤢ makes the graph taller; drag pans, click a node to highlight its invocations in the timeline.</p>
+  </section>
+</main>
+
+<div id="tooltip" role="tooltip"></div>
+<script type="module" src="/static/dashboard.js"></script>
+</body>
+</html>

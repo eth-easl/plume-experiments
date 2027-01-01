@@ -27,6 +27,8 @@ class Invocation:
 class Run:
     # Within a run, either all invocations have `ts` (`data`) or none do.
     invocations: list[Invocation] = field(default_factory=list)
+    # Source (composition DSL) of the plans returned by planners, by the index of the plan's invocation
+    plans: dict[int, str] = field(default_factory=dict)
 
     @property
     def has_ts(self) -> bool:

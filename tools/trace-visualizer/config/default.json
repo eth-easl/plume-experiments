@@ -1,11 +1,12 @@
 {
   "span": {
     "start": ["ShardingStart", "IOQueueStart", "ComputeQueueStart", "RemoteTake", "FetchStart",
-              "BinaryParsingStart", "LoadStart", "TransferStart", "EngineStart"],
+              "BinaryParsingStart", "LoadStart", "TransferStart", "EngineStart", "EnterDispatcher"],
     "end": ["FutureReturn", "EngineEnd"]
   },
   "remote": "RemoteTake",
   "bars": [
+    {"label": "Plan",                 "start": "ShardingStart",           "end": "DynamicParsingEnd",     "color": "#8FD6D6"},
     {"label": "Sharding",             "start": "ShardingStart",           "end": ["IOQueueStart", "ComputeQueueStart", "EngineStart"], "color": "#B8F9D8"},
     {"label": "IO Queue",             "start": "IOQueueStart",            "end": "IOQueueEnd",            "color": "#F9B8D3"},
     {"label": "Fetch Inputs",         "start": "FetchStart",              "end": "FetchEnd",              "color": "#B8D8F9"},
